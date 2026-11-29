@@ -1,10 +1,10 @@
-name: Publish to npm
+name: Publish
 on:
   release:
     types: [published]
 permissions:
   contents: read
-  id-token: write
+  id-token: write # npm provenance and MCP Registry login via GitHub OIDC
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -15,6 +15,13 @@ jobs:
           node-version: 22
           registry-url: https://registry.npmjs.org
       - run: npm ci
+      - name: Version matches the release tag
+        run: test "v$(node -p "require('./package.json').version")" = "${GITHUB_REF_NAME}"
       - run: npm publish --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Publish to the official MCP Registry
+        run: |
+          curl -sSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" | tar xz mcp-publisher
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
