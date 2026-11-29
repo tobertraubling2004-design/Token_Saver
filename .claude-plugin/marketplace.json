@@ -1,0 +1,13 @@
+{
+  "name": "token-saver",
+  "owner": { "name": "tobertraubling2004-design" },
+  "metadata": { "description": "Token-saving tools for Claude Code." },
+  "plugins": [
+    {
+      "name": "token-saver",
+      "source": "./",
+      "description": "Outlines, symbol reads, compact search, log digests and JSON shapes instead of full reads.",
+      "category": "productivity"
+    }
+  ]
+}

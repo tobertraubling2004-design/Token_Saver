@@ -48,16 +48,43 @@ const RUST: Rule[] = [
 ];
 
 const LUA: Rule[] = [{ re: /^\s*(?:local\s+)?function\s+([\w.:]+)/, kind: 'function', name: 1 }];
+
+/** GDScript (Godot): `func`, `static func`, `class_name`, inner `class`, `signal`, `enum`. */
+const GD: Rule[] = [
+  { re: /^\s*(?:@\w+\s+)*(?:static\s+)?func\s+(\w+)/, kind: 'function', name: 1 },
+  { re: /^\s*class_name\s+(\w+)/, kind: 'class', name: 1 },
+  { re: /^\s*class\s+(\w+)/, kind: 'class', name: 1 },
+  { re: /^\s*signal\s+(\w+)/, kind: 'signal', name: 1 },
+  { re: /^\s*enum\s+(\w+)/, kind: 'type', name: 1 },
+];
+
+const RUBY: Rule[] = [
+  { re: /^\s*def\s+((?:self\.)?[\w?!=]+)/, kind: 'function', name: 1 },
+  { re: /^\s*(?:class|module)\s+([\w:]+)/, kind: 'class', name: 1 },
+];
+
+const PHP: Rule[] = [
+  { re: /^\s*(?:(?:public|private|protected|static|abstract|final)\s+)*function\s+&?(\w+)/, kind: 'function', name: 1 },
+  { re: /^\s*(?:(?:abstract|final|readonly)\s+)*(?:class|interface|trait|enum)\s+(\w+)/, kind: 'class', name: 1 },
+];
+
+const SH: Rule[] = [{ re: /^\s*(?:function\s+([\w-]+)|([\w-]+)\s*\(\)\s*\{?)/, kind: 'function', name: 1 }];
 const MD: Rule[] = [{ re: /^(#{1,6})\s+(.+?)\s*#*\s*$/, kind: 'heading', name: 2 }];
 
 const BY_EXT: Record<string, Rule[]> = {
   '.ts': JS, '.tsx': JS, '.js': JS, '.jsx': JS, '.mjs': JS, '.cjs': JS,
   '.py': PY,
-  '.c': CLIKE, '.h': CLIKE, '.cpp': CLIKE, '.hpp': CLIKE, '.cc': CLIKE, '.cs': CLIKE, '.java': CLIKE, '.kt': CLIKE, '.swift': CLIKE, '.gd': PY,
-  '.go': GO, '.rs': RUST, '.lua': LUA, '.md': MD,
+  '.c': CLIKE, '.h': CLIKE, '.cpp': CLIKE, '.hpp': CLIKE, '.cc': CLIKE, '.cs': CLIKE, '.java': CLIKE, '.kt': CLIKE, '.swift': CLIKE, '.m': CLIKE, '.mm': CLIKE,
+  '.gd': GD, '.rb': RUBY, '.php': PHP, '.sh': SH, '.bash': SH,
+  '.go': GO, '.rs': RUST, '.lua': LUA, '.md': MD, '.mdx': MD,
 };
 
 const HEADER_EXT = new Set(['.h', '.hpp']);
+/** Languages where `#` starts a comment. */
+const HASH_COMMENT = new Set([PY, GD, RUBY, SH]);
+/** Blocks delimited by indentation (Python, GDScript) or by a closing `end` (Ruby, Lua). */
+const INDENT_EXT = new Set(['.py', '.gd']);
+const END_EXT = new Set(['.rb', '.lua']);
 
 export function supportsOutline(file: string): boolean {
   return path.extname(file).toLowerCase() in BY_EXT;
@@ -82,17 +109,22 @@ export function outline(file: string, lines: string[]): Symbol[] {
       inBlockComment = true;
       return;
     }
-    if (trimmed.startsWith('//') || trimmed.startsWith('#!') || (rules === PY && trimmed.startsWith('#'))) return;
+    if (trimmed.startsWith('//') || trimmed.startsWith('#!') || (HASH_COMMENT.has(rules) && trimmed.startsWith('#'))) return;
     for (const rule of rules) {
       const m = rule.re.exec(line);
       if (!m) continue;
-      const name = m[rule.name];
+      const name = m[rule.name] ?? m[rule.name + 1];
       if (!name || CONTROL.has(name) || CONTROL.has(trimmed.split(/[\s(]/)[0] ?? '')) continue;
       // C-like function rule: skip prototypes in source files and statements.
       if (rules === CLIKE && rule.kind === 'function' && (/;\s*$/.test(line) && !isHeader)) continue;
       if (rules === CLIKE && rule.kind === 'function' && /[=]/.test(line.slice(0, line.indexOf('(')))) continue;
       const kind = rule.kind === 'heading' ? `h${(m[1] ?? '#').length}` : rule.kind;
-      out.push({ line: i + 1, kind, name, sig: trimmed.length > 110 ? `${trimmed.slice(0, 110)}…` : trimmed });
+      // Keep nesting visible with one space per level, drop trailing `{`.
+      const lead = line.length - trimmed.length;
+      const level = line.startsWith('\t') ? lead : Math.floor(lead / (lead % 4 === 0 ? 4 : 2));
+      let sig = trimmed.replace(/\s*\{\s*\}?\s*$/, '');
+      if (sig.length > 100) sig = `${sig.slice(0, 100)}…`;
+      out.push({ line: i + 1, kind, name, sig: ' '.repeat(Math.min(level, 6)) + sig });
       break;
     }
   });
@@ -106,14 +138,19 @@ export function outline(file: string, lines: string[]): Symbol[] {
 export function blockEnd(file: string, lines: string[], startLine: number, maxLines = 400): number {
   const start = startLine - 1;
   const limit = Math.min(lines.length, start + maxLines);
-  if (path.extname(file).toLowerCase() === '.py' || path.extname(file).toLowerCase() === '.gd') {
+  const ext = path.extname(file).toLowerCase();
+  if (INDENT_EXT.has(ext) || END_EXT.has(ext)) {
     const indent = (s: string): number => s.length - s.trimStart().length;
     const base = indent(lines[start] ?? '');
     let end = start;
     for (let i = start + 1; i < limit; i++) {
       const l = lines[i] ?? '';
       if (l.trim() === '') continue;
-      if (indent(l) <= base) break;
+      if (indent(l) <= base) {
+        // Ruby/Lua: include the closing `end` (or `end)` / `end,`).
+        if (END_EXT.has(ext) && indent(l) === base && /^end\b/.test(l.trim())) end = i;
+        break;
+      }
       end = i;
     }
     return end + 1;

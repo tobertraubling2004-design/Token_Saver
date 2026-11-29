@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { isIgnored, parseIgnore, type IgnoreRule } from './ignore.js';
 
 /** Error whose message is safe to show to the model. */
 export class ToolError extends Error {
@@ -21,7 +22,13 @@ const BINARY_EXT = new Set([
   '.mp4', '.mov', '.avi', '.ttf', '.otf', '.woff', '.woff2', '.fbx', '.blend', '.glb', '.wasm', '.class', '.jar', '.sqlite', '.db',
 ]);
 
+/** Generated text that is never worth reading or searching (still readable when named directly). */
+const NOISE_FILES = new Set(['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'Cargo.lock', 'poetry.lock', 'composer.lock', 'Gemfile.lock', 'uv.lock', 'go.sum']);
+const isNoise = (name: string): boolean => NOISE_FILES.has(name) || /\.(?:min\.(?:js|css)|map|import)$/i.test(name);
+
 export const MAX_READ_BYTES = 2 * 1024 * 1024;
+/** json_shape and digest_log exist for big files, so they may read more. */
+export const MAX_BIG_BYTES = 64 * 1024 * 1024;
 export const MAX_SEARCH_BYTES = 1024 * 1024;
 
 /** Rough token estimate (~3.7 characters per token for mixed code and prose). */
@@ -60,10 +67,10 @@ export async function resolveInside(root: string, input: string | undefined): Pr
   return { abs: real, rel: toPosix(rel) || '.' };
 }
 
-export async function readText(abs: string, rel: string): Promise<string> {
+export async function readText(abs: string, rel: string, maxBytes = MAX_READ_BYTES): Promise<string> {
   const info = await fs.stat(abs);
   if (info.isDirectory()) throw new ToolError(`${rel} is a directory. Use project_map.`);
-  if (info.size > MAX_READ_BYTES) {
+  if (info.size > maxBytes) {
     throw new ToolError(`${rel} is too large (${Math.round(info.size / 1024)} KB). Use search_compact or digest_log.`);
   }
   const buf = await fs.readFile(abs);
@@ -78,36 +85,55 @@ export interface FileEntry {
   size: number;
 }
 
-/** Walk a directory tree, skipping ignored directories, symlinks and binary files. */
+async function loadIgnore(dirAbs: string, base: string): Promise<IgnoreRule[]> {
+  if (process.env.TOKEN_SAVER_NO_GITIGNORE) return [];
+  try {
+    return parseIgnore(await fs.readFile(path.join(dirAbs, '.gitignore'), 'utf8'), base);
+  } catch {
+    return [];
+  }
+}
+
+/** Walk a directory tree, skipping ignored dirs, .gitignore matches, symlinks and binaries. */
 export async function* walk(startAbs: string, root: string, maxFiles = 20000): AsyncGenerator<FileEntry> {
+  // .gitignore files between root and start apply too.
+  let inherited: IgnoreRule[] = [];
+  const startRel = toPosix(path.relative(root, startAbs));
+  let cur = root;
+  for (const part of ['', ...(startRel ? startRel.split('/') : [])].slice(0, -1)) {
+    if (part) cur = path.join(cur, part);
+    inherited = inherited.concat(await loadIgnore(cur, toPosix(path.relative(root, cur))));
+  }
   let count = 0;
-  const stack = [startAbs];
+  const stack: Array<{ dir: string; rules: IgnoreRule[] }> = [{ dir: startAbs, rules: inherited }];
   while (stack.length > 0 && count < maxFiles) {
-    const dir = stack.pop() as string;
+    const { dir, rules: parentRules } = stack.pop() as { dir: string; rules: IgnoreRule[] };
     let entries;
     try {
       entries = await fs.readdir(dir, { withFileTypes: true });
     } catch {
       continue;
     }
+    const rules = parentRules.concat(await loadIgnore(dir, toPosix(path.relative(root, dir))));
     entries.sort((a, b) => a.name.localeCompare(b.name));
     const dirs: string[] = [];
     for (const e of entries) {
       const abs = path.join(dir, e.name);
       if (e.isSymbolicLink()) continue;
+      const rel = toPosix(path.relative(root, abs));
       if (e.isDirectory()) {
-        if (!IGNORED_DIRS.has(e.name)) dirs.push(abs);
-      } else if (e.isFile() && !isBinaryName(e.name)) {
+        if (!IGNORED_DIRS.has(e.name) && !isIgnored(rules, rel, true)) dirs.push(abs);
+      } else if (e.isFile() && !isBinaryName(e.name) && !isNoise(e.name) && !isIgnored(rules, rel, false)) {
         try {
           const { size } = await fs.stat(abs);
-          yield { abs, rel: toPosix(path.relative(root, abs)), size };
+          yield { abs, rel, size };
           if (++count >= maxFiles) return;
         } catch {
           /* vanished */
         }
       }
     }
-    for (const d of dirs.reverse()) stack.push(d);
+    for (const d of dirs.reverse()) stack.push({ dir: d, rules });
   }
 }
 

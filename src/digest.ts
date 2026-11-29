@@ -47,16 +47,19 @@ export function digest(input: string, maxLines: number): DigestResult {
   const budget = Math.max(0, maxLines - picked.size - 2);
   for (const g of [...important].sort((a, b) => b.count - a.count || a.firstLine - b.firstLine).slice(0, budget)) picked.add(g);
 
+  const index = new Map(all.map((g, i) => [g, i]));
   const ordered = [...picked].sort((a, b) => a.firstLine - b.firstLine).slice(0, maxLines);
   const out: string[] = [];
-  let prev = 0;
+  let prev = -1;
   for (const g of ordered) {
-    if (prev !== 0 && g.firstLine > prev + 1) out.push('  …');
-    const text = g.first.length > 220 ? `${g.first.slice(0, 220)}…` : g.first;
-    out.push(`${String(g.firstLine).padStart(5)}  ${g.count > 1 ? `[×${g.count}] ` : ''}${text}`);
-    prev = g.firstLine;
+    const at = index.get(g) as number;
+    if (prev >= 0 && at > prev + 1) out.push('…'); // patterns left out here
+    prev = at;
+    const t = g.first.trim();
+    const text = t.length > 200 ? `${t.slice(0, 200)}…` : t;
+    out.push(`${g.firstLine}${g.count > 1 ? ` ×${g.count}` : ''} ${text}`);
   }
   const skipped = all.length - ordered.length;
-  const summary = `${lines.length} lines → ${all.length} distinct patterns, ${important.length} with errors/warnings` + (skipped > 0 ? `; ${skipped} pattern(s) omitted` : '');
+  const summary = `${lines.length} lines, ${all.length} patterns, ${important.length} err/warn` + (skipped > 0 ? `, ${skipped} omitted` : '');
   return { text: `${summary}\n${out.join('\n')}`, totalLines: lines.length, groups: all.length, important: important.length };
 }

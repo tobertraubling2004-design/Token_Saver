@@ -5,8 +5,8 @@ Thanks for helping out!
 ## Setup
 
 ```bash
-git clone https://github.com/<your-name>/token-saver-mcp.git
-cd token-saver-mcp
+git clone https://github.com/tobertraubling2004-design/Token_Saver.git
+cd Token_Saver
 npm install
 npm test
 npm run typecheck
@@ -20,6 +20,7 @@ npm run dev -- --root .
 - **Validate input with Zod** and describe every field.
 - **Never crash.** Tool bodies run inside `respond()`; throw `ToolError` for expected problems.
 - **stdout is the protocol channel** – log to stderr only.
+- Run `npm run build:plugin` after changing `src/` and commit `plugin/server.mjs` (CI checks it is current).
 - Add tests (unit tests in `tests/unit.test.ts`, tool tests in `tests/server.test.ts`).
 - Use Conventional Commits (`feat:`, `fix:`, `docs:` ...).
 

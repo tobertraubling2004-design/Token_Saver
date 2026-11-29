@@ -34,6 +34,12 @@ beforeAll(async () => {
   writeFileSync(path.join(dir, 'image.png'), Buffer.from([0x89, 0x50, 0, 0]));
   writeFileSync(path.join(dir, 'blob.dat'), Buffer.from([1, 2, 0, 3]));
   writeFileSync(path.join(outside, 'secret.txt'), 'top secret');
+  writeFileSync(path.join(dir, '.gitignore'), 'generated/\n*.gen.ts\n');
+  mkdirSync(path.join(dir, 'generated'));
+  writeFileSync(path.join(dir, 'generated/out.ts'), 'needle');
+  writeFileSync(path.join(dir, 'src/x.gen.ts'), 'needle');
+  mkdirSync(path.join(dir, 'many'));
+  for (let i = 0; i < 12; i++) writeFileSync(path.join(dir, `many/f${String(i).padStart(2, '0')}.txt`), 'zebra\nzebra\nzebra\n');
   try {
     symlinkSync(path.join(outside, 'secret.txt'), path.join(dir, 'link.txt'));
   } catch {
@@ -52,10 +58,13 @@ afterAll(async () => {
 });
 
 describe('surface', () => {
-  it('lists eight tools and sends usage instructions', async () => {
+  it('lists seven tools with terse definitions and sends usage instructions', async () => {
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(8);
-    expect(client.getInstructions()).toContain('Prefer them over reading whole files');
+    expect(tools).toHaveLength(7);
+    // Tool definitions are sent with every request: keep them small.
+    expect(JSON.stringify(tools).length).toBeLessThan(4500);
+    expect(client.getInstructions()).toContain('digest');
+    expect(client.getInstructions()!.length).toBeLessThan(600);
   });
 });
 
@@ -75,7 +84,7 @@ describe('file_outline, read_symbol, read_slice', () => {
     const r = await call('file_outline', { path: 'src/app.ts' });
     expect(r.text).toContain('alpha');
     expect(r.text).toContain('Beta');
-    expect(r.text).toMatch(/saved \d+%/);
+    expect(r.text).toMatch(/\[-\d+%: /);
   });
 
   it('reads just one symbol', async () => {
@@ -111,7 +120,21 @@ describe('search_compact', () => {
     const r = await call('search_compact', { query: 'def \\w+', regex: true, glob: '*.py', context: 1 });
     expect(r.text).toContain('src/util.py');
     expect(r.text).toContain('2- ');
-    expect((await call('search_compact', { query: 'needle', glob: '*.py' })).text).toContain('No matches');
+    expect((await call('search_compact', { query: 'needle', glob: '*.py' })).text).toContain('no matches');
+  });
+
+  it('respects .gitignore', async () => {
+    const r = await call('search_compact', { query: 'needle' });
+    expect(r.text).not.toContain('generated/');
+    expect(r.text).not.toContain('x.gen.ts');
+    expect((await call('project_map', {})).text).not.toContain('generated');
+  });
+
+  it('counts only hit lines against maxResults and caps hits per file', async () => {
+    const r = await call('search_compact', { query: 'zebra', maxResults: 10 });
+    expect(r.text.split('\n')[0]).toBe('36 hits, 12 files, 10 shown');
+    expect(r.text.split('\n').filter((l) => /^\d+: zebra$/.test(l))).toHaveLength(10);
+    expect(r.text).toContain('also: many/f04.txt(3)');
   });
 
   it('rejects invalid regex without crashing', async () => {
@@ -121,32 +144,31 @@ describe('search_compact', () => {
   });
 });
 
-describe('digest_log, json_shape, estimate_tokens', () => {
+describe('digest_log, json_shape', () => {
   it('digests a log file', async () => {
     const r = await call('digest_log', { path: 'app.log' });
-    expect(r.text).toContain('[×500]');
+    expect(r.text).toContain('×500');
     expect(r.text).toContain('ERROR boom');
-    expect(r.text).toMatch(/saved 9\d%/);
+    expect(r.text).toMatch(/\[-9\d%: /);
   });
 
   it('digests pasted text and requires an input', async () => {
-    expect((await call('digest_log', { text: 'a\na\na' })).text).toContain('[×3]');
+    expect((await call('digest_log', { text: 'a\na\na' })).text).toContain('×3');
     expect((await call('digest_log', {})).isError).toBe(true);
   });
 
   it('describes JSON structure', async () => {
     const r = await call('json_shape', { path: 'data.json' });
-    expect(r.text).toContain('items: array[100]');
-    expect(r.text).toMatch(/saved \d+%/);
+    expect(r.text).toContain('items[100]:');
+    expect(r.text).toMatch(/\[-\d+%: /);
   });
 
   it('rejects non-JSON', async () => {
     expect((await call('json_shape', { path: 'src/util.py' })).isError).toBe(true);
   });
 
-  it('estimates tokens for folders', async () => {
-    const r = await call('estimate_tokens', { paths: ['src', 'data.json'] });
-    expect(r.text).toContain('3 file(s)');
+  it('project_map on a file reports its token cost', async () => {
+    expect((await call('project_map', { path: 'data.json' })).text).toMatch(/^data\.json ~\d+ tok$/);
   });
 });
 

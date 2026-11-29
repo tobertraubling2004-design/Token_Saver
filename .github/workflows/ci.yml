@@ -17,5 +17,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run build:plugin
+      - name: Plugin bundle is committed and current
+        run: git diff --exit-code plugin/server.mjs
       - run: npm test
       - run: npm run build

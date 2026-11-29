@@ -5,3 +5,5 @@ coverage/
 *.tgz
 .env
 .DS_Store
+.v1/
+*.tmp.ts

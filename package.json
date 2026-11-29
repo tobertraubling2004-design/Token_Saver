@@ -1,6 +1,6 @@
 {
   "name": "token-saver-mcp",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "MCP server that saves LLM tokens: file outlines, symbol-level reads, compact search, log digests and JSON shapes instead of dumping whole files.",
   "type": "module",
   "main": "dist/index.js",
@@ -17,7 +17,9 @@
     "dev": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "prepublishOnly": "npm run typecheck && npm test && npm run build"
+    "prepublishOnly": "npm run typecheck && npm test && npm run build",
+    "build:plugin": "esbuild src/index.ts --bundle --platform=node --format=esm --target=node20 --minify --legal-comments=none --outfile=plugin/server.mjs \"--banner:js=import{createRequire as __cr}from'module';const require=__cr(import.meta.url);\"",
+    "bench": "tsx bench/bench.ts"
   },
   "keywords": [
     "mcp",
@@ -26,7 +28,11 @@
     "context-window",
     "cost-reduction",
     "claude",
-    "ai"
+    "ai",
+    "claude-code",
+    "claude-code-plugin",
+    "gdscript",
+    "godot"
   ],
   "license": "MIT",
   "engines": {
@@ -38,9 +44,19 @@
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "esbuild": "^0.27.7",
+    "gpt-tokenizer": "^2.9.0",
     "tsx": "^4.19.0",
     "typescript": "^5.6.0",
     "vite": "^8.4.0",
     "vitest": "^5.1.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tobertraubling2004-design/Token_Saver.git"
+  },
+  "homepage": "https://github.com/tobertraubling2004-design/Token_Saver#readme",
+  "bugs": {
+    "url": "https://github.com/tobertraubling2004-design/Token_Saver/issues"
   }
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { digest, normalizeLine } from '../src/digest.js';
 import { jsonShape } from '../src/jsonshape.js';
+import { isIgnored, parseIgnore } from '../src/ignore.js';
 import { blockEnd, outline } from '../src/outline.js';
 
 const lines = (s: string): string[] => s.split('\n');
@@ -40,6 +41,25 @@ describe('outline', () => {
     expect(blockEnd('a.py', py, 1)).toBe(4);
   });
 
+  it('outlines GDScript (func, static func, class_name, signal, inner class)', () => {
+    const gd = lines('extends Node\nclass_name Player\nsignal died(reason)\nenum State { IDLE, RUN }\n# func commented():\n@rpc func sync():\n\tpass\nstatic func make() -> Player:\n\treturn null\nfunc _ready():\n\tvar x = 1\n\n\tprint(x)\nclass Inner:\n\tfunc go():\n\t\tpass');
+    const syms = outline('player.gd', gd);
+    expect(syms.map((s) => `${s.kind}:${s.name}`)).toEqual(['class:Player', 'signal:died', 'type:State', 'function:sync', 'function:make', 'function:_ready', 'class:Inner', 'function:go']);
+    expect(blockEnd('player.gd', gd, 10)).toBe(13);
+    expect(syms.find((s) => s.name === 'go')?.sig).toBe(' func go():');
+  });
+
+  it('outlines Ruby, Lua, PHP and shell and finds `end`-closed blocks', () => {
+    const rb = lines('module M\n  class A\n    def self.build(x)\n      x\n    end\n  end\nend');
+    expect(outline('a.rb', rb).map((s) => s.name)).toEqual(['M', 'A', 'self.build']);
+    expect(blockEnd('a.rb', rb, 3)).toBe(5);
+    const lua = lines('local function f(a)\n  return a\nend\nfunction M.g() end');
+    expect(outline('a.lua', lua).map((s) => s.name)).toEqual(['f', 'M.g']);
+    expect(blockEnd('a.lua', lua, 1)).toBe(3);
+    expect(outline('a.php', lines('final class C {\n  public static function run() {}\n}')).map((s) => s.name)).toEqual(['C', 'run']);
+    expect(outline('a.sh', lines('build() {\n  make\n}\nfunction deploy {\n}')).map((s) => s.name)).toEqual(['build', 'deploy']);
+  });
+
   it('ignores braces in strings', () => {
     expect(blockEnd('a.ts', lines('function a() {\n  const s = "}";\n}\n'), 1)).toBe(3);
   });
@@ -56,7 +76,7 @@ describe('digest', () => {
     const d = digest(log, 30);
     expect(d.totalLines).toBe(252);
     expect(d.groups).toBeLessThanOrEqual(5);
-    expect(d.text).toContain('[×200]');
+    expect(d.text).toContain('×200');
     expect(d.text).toContain('ERROR database connection refused');
     expect(d.text.length).toBeLessThan(log.length / 10);
   });
@@ -73,16 +93,36 @@ describe('digest', () => {
 describe('jsonShape', () => {
   it('describes nested structures, optional keys and array lengths', () => {
     const shape = jsonShape({ users: [{ id: 1, name: 'Al', tags: ['a'] }, { id: 2 }], meta: { ok: true } });
-    expect(shape).toContain('users: array[2]');
-    expect(shape).toContain('id: number  e.g. 1');
-    expect(shape).toContain('name: string');
-    expect(shape).toContain('(optional)');
-    expect(shape).toContain('ok: boolean');
+    expect(shape).toContain('users[2]:');
+    expect(shape).toContain('id: 1');
+    expect(shape).toContain('name?: "Al"');
+    expect(shape).toContain('tags?[1]: "a"');
+    expect(shape).toContain('ok: true');
   });
 
   it('copes with scalars, null and empty arrays', () => {
-    expect(jsonShape(5)).toContain('number');
+    expect(jsonShape(5)).toBe('5');
     expect(jsonShape(null)).toContain('null');
-    expect(jsonShape([])).toContain('array[0]');
+    expect(jsonShape([])).toBe('[0]');
+    expect(jsonShape({ a: [1, 'x', null] })).toContain('a[3]: number|string|null');
+  });
+});
+
+describe('gitignore', () => {
+  const rules = [...parseIgnore('# c\n*.log\n!keep.log\n/build\ncache/\ndocs/**/*.tmp\n', ''), ...parseIgnore('local.txt', 'sub')];
+  it.each([
+    ['a.log', false, true],
+    ['x/keep.log', false, false],
+    ['build', true, true],
+    ['x/build', true, false],
+    ['cache', true, true],
+    ['cache', false, false],
+    ['docs/a/b/c.tmp', false, true],
+    ['docs/c.tmp', false, true],
+    ['sub/local.txt', false, true],
+    ['local.txt', false, false],
+    ['src/main.ts', false, false],
+  ])('%s (dir=%s) ignored=%s', (rel, isDir, expected) => {
+    expect(isIgnored(rules, rel, isDir)).toBe(expected);
   });
 });

@@ -1,0 +1,16 @@
+{
+  "name": "token-saver",
+  "version": "1.1.0",
+  "description": "Spend fewer tokens on reading: file outlines, single-symbol reads, compact search, log digests and JSON shapes, plus a hook that suggests them before a large file is read in full.",
+  "author": { "name": "tobertraubling2004-design", "url": "https://github.com/tobertraubling2004-design" },
+  "homepage": "https://github.com/tobertraubling2004-design/Token_Saver",
+  "repository": "https://github.com/tobertraubling2004-design/Token_Saver",
+  "license": "MIT",
+  "keywords": ["tokens", "context", "mcp", "cost"],
+  "mcpServers": {
+    "token-saver": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/plugin/server.mjs"]
+    }
+  }
+}

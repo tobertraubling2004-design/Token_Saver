@@ -1,19 +1,20 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { digest } from './digest.js';
-import { clip, fmtTokens, IGNORED_DIRS, isBinaryName, MAX_SEARCH_BYTES, readText, resolveInside, ToolError, tokensFromChars, walk } from './fsutil.js';
+import { clip, fmtTokens, MAX_BIG_BYTES, isBinaryName, MAX_SEARCH_BYTES, readText, resolveInside, ToolError, tokensFromChars, walk } from './fsutil.js';
 import { jsonShape } from './jsonshape.js';
 import { blockEnd, outline, supportsOutline } from './outline.js';
 
 const splitLines = (t: string): string[] => t.replace(/\r\n/g, '\n').split('\n');
 const tok = (chars: number): number => tokensFromChars(chars);
 
-/** Footer that makes the saving visible. */
+/** One short footer that makes the saving visible. TOKEN_SAVER_QUIET=1 drops it. */
 function saved(outChars: number, fullChars: number): string {
+  if (process.env.TOKEN_SAVER_QUIET) return '';
   const o = tok(outChars);
   const f = tok(fullChars);
-  if (f <= o) return `\n≈${fmtTokens(o)} tokens`;
-  return `\n≈${fmtTokens(o)} tokens (full file ≈${fmtTokens(f)}, saved ${Math.round((1 - o / f) * 100)}%)`;
+  if (f <= o) return '';
+  return `\n[-${Math.round((1 - o / f) * 100)}%: ~${fmtTokens(o)} of ${fmtTokens(f)} tok]`;
 }
 
 // ───────────────────────── project_map ─────────────────────────
@@ -29,7 +30,7 @@ interface Node {
 export async function projectMap(root: string, input: { path?: string | undefined; depth: number; maxPerDir: number }): Promise<string> {
   const start = await resolveInside(root, input.path);
   const stat = await fs.stat(start.abs);
-  if (!stat.isDirectory()) throw new ToolError(`${start.rel} is a file. Use file_outline.`);
+  if (!stat.isDirectory()) return `${start.rel} ~${fmtTokens(tok(stat.size))} tok`;
   const top: Node = { name: start.rel, isDir: true, tokens: 0, files: 0, children: new Map() };
   for await (const f of walk(start.abs, root)) {
     const parts = path.relative(start.abs, f.abs).split(path.sep);
@@ -55,21 +56,20 @@ export async function projectMap(root: string, input: { path?: string | undefine
     const shown = kids.slice(0, input.maxPerDir);
     for (const k of shown) {
       if (k.isDir) {
-        lines.push(`${indent}${k.name}/  ≈${fmtTokens(k.tokens)} tok, ${k.files} files`);
-        if (depth + 1 < input.depth) render(k, indent + '  ', depth + 1);
+        lines.push(`${indent}${k.name}/ ${fmtTokens(k.tokens)} ${k.files}f`);
+        if (depth + 1 < input.depth) render(k, indent + ' ', depth + 1);
       } else {
-        lines.push(`${indent}${k.name}  ≈${fmtTokens(k.tokens)}`);
+        lines.push(`${indent}${k.name} ${fmtTokens(k.tokens)}`);
       }
     }
     if (kids.length > shown.length) {
       const rest = kids.slice(shown.length);
-      lines.push(`${indent}… +${rest.length} more (≈${fmtTokens(rest.reduce((s, k) => s + k.tokens, 0))} tok)`);
+      lines.push(`${indent}+${rest.length} more ${fmtTokens(rest.reduce((s, k) => s + k.tokens, 0))}`);
     }
   };
   render(top, '', 0);
-  const head = `${top.name === '.' ? path.basename(root) : top.name}/  ≈${fmtTokens(top.tokens)} tokens total, ${top.files} text files`;
-  const ignored = `(ignored: ${[...IGNORED_DIRS].slice(0, 6).join(', ')}, …; binaries skipped)`;
-  return [head, ...lines, ignored].join('\n');
+  const head = `${top.name === '.' ? path.basename(root) : top.name}/ ~${fmtTokens(top.tokens)} tok ${top.files}f (numbers = tokens to read)`;
+  return [head, ...lines].join('\n');
 }
 
 // ───────────────────────── file_outline ─────────────────────────
@@ -78,13 +78,11 @@ export async function fileOutline(root: string, input: { path: string }): Promis
   const f = await resolveInside(root, input.path);
   const text = await readText(f.abs, f.rel);
   const lines = splitLines(text);
-  const header = `${f.rel}: ${lines.length} lines, ≈${fmtTokens(tok(text.length))} tokens`;
-  if (!supportsOutline(f.rel)) {
-    return `${header}\nNo outline support for this file type. Use read_slice (first lines) or search_compact.`;
-  }
+  const header = `${f.rel} ${lines.length}L ~${fmtTokens(tok(text.length))} tok`;
+  if (!supportsOutline(f.rel)) return `${header}\nno outline for this type; use search_compact or read_slice`;
   const syms = outline(f.rel, lines);
-  if (syms.length === 0) return `${header}\nNo declarations found.`;
-  const body = syms.map((s) => `${String(s.line).padStart(5)}  ${s.sig}`).join('\n');
+  if (syms.length === 0) return `${header}\nno declarations`;
+  const body = syms.map((s) => `${s.line} ${s.sig}`).join('\n');
   return `${header}\n${body}${saved(body.length, text.length)}`;
 }
 
@@ -105,7 +103,7 @@ export async function readSlice(root: string, input: { path: string; startLine: 
   if (end < input.startLine) throw new ToolError('endLine must be >= startLine.');
   const body = numbered(lines.slice(input.startLine - 1, end), input.startLine);
   const note = end < input.endLine && end < lines.length ? `\n[capped at ${MAX_SLICE} lines; continue at ${end + 1}]` : '';
-  return `${f.rel} lines ${input.startLine}-${end} of ${lines.length}\n${body}${note}${saved(body.length, text.length)}`;
+  return `${f.rel} ${input.startLine}-${end}/${lines.length}\n${body}${note}${saved(body.length, text.length)}`;
 }
 
 export async function readSymbol(root: string, input: { path: string; symbol: string; maxLines: number }): Promise<string> {
@@ -114,11 +112,11 @@ export async function readSymbol(root: string, input: { path: string; symbol: st
   const lines = splitLines(text);
   const syms = outline(f.rel, lines);
   const wanted = input.symbol.toLowerCase();
-  const exact = syms.filter((s) => s.name.toLowerCase() === wanted || s.name.toLowerCase().endsWith(`::${wanted}`));
+  const exact = syms.filter((s) => s.name.toLowerCase() === wanted || s.name.toLowerCase().endsWith(`::${wanted}`) || s.name.toLowerCase().endsWith(`.${wanted}`));
   const matches = exact.length > 0 ? exact : syms.filter((s) => s.name.toLowerCase().includes(wanted));
   if (matches.length === 0) {
     const near = syms.slice(0, 15).map((s) => s.name).join(', ');
-    throw new ToolError(`Symbol "${input.symbol}" not found in ${f.rel}.${near ? ` Known symbols: ${near}${syms.length > 15 ? ', …' : ''}` : ''}`);
+    throw new ToolError(`"${input.symbol}" not in ${f.rel}.${near ? ` Symbols: ${near}${syms.length > 15 ? ', …' : ''}` : ''}`);
   }
   const parts: string[] = [];
   let outChars = 0;
@@ -126,9 +124,9 @@ export async function readSymbol(root: string, input: { path: string; symbol: st
     const end = Math.min(blockEnd(f.rel, lines, m.line, input.maxLines), m.line + input.maxLines - 1);
     const body = numbered(lines.slice(m.line - 1, end), m.line);
     outChars += body.length;
-    parts.push(`${f.rel} ${m.kind} ${m.name} (lines ${m.line}-${end})\n${body}`);
+    parts.push(`${f.rel} ${m.name} ${m.line}-${end}\n${body}`);
   }
-  const more = matches.length > 3 ? `\n[${matches.length - 3} more match(es): ${matches.slice(3, 8).map((s) => `${s.name}@${s.line}`).join(', ')}]` : '';
+  const more = matches.length > 3 ? `\n[+${matches.length - 3}: ${matches.slice(3, 8).map((s) => `${s.name}@${s.line}`).join(', ')}]` : '';
   return parts.join('\n\n') + more + saved(outChars, text.length);
 }
 
@@ -143,6 +141,18 @@ function globToRegExp(glob: string): RegExp {
     .join('/');
   return new RegExp(glob.includes('/') ? `^${re}$` : `(^|/)${re}$`, 'i');
 }
+
+/** Clip a long line to a window around the match instead of its start. */
+function clipAround(line: string, re: RegExp, max = 160): string {
+  const t = line.trim();
+  if (t.length <= max) return t;
+  const at = Math.max(0, t.search(re));
+  const from = Math.max(0, Math.min(at - 40, t.length - max));
+  return `${from > 0 ? '…' : ''}${t.slice(from, from + max)}${from + max < t.length ? '…' : ''}`;
+}
+
+/** Hits shown per file, so one noisy file cannot use up the whole budget. */
+const PER_FILE = 8;
 
 export async function searchCompact(
   root: string,
@@ -164,7 +174,9 @@ export async function searchCompact(
       })();
 
   const out: string[] = [];
+  const unshown: string[] = [];
   let total = 0;
+  let shown = 0;
   let filesWithHits = 0;
   let scanned = 0;
   for await (const f of files) {
@@ -187,30 +199,35 @@ export async function searchCompact(
     if (hits.length === 0) continue;
     filesWithHits += 1;
     total += hits.length;
-    if (out.length >= input.maxResults * (1 + 2 * input.context)) continue;
-    out.push(`${f.rel}  (${hits.length})`);
+    const room = Math.min(PER_FILE, input.maxResults - shown);
+    if (room <= 0) {
+      unshown.push(`${f.rel}(${hits.length})`);
+      continue;
+    }
+    out.push(hits.length > room ? `${f.rel} (${room}/${hits.length})` : `${f.rel}${hits.length > 1 ? ` (${hits.length})` : ''}`);
     let lastShown = -1;
-    for (const h of hits) {
-      if (out.length >= input.maxResults * (1 + 2 * input.context) + filesWithHits) break;
+    for (const h of hits.slice(0, room)) {
       const from = Math.max(h - input.context, lastShown + 1);
       const to = Math.min(h + input.context, lines.length - 1);
-      for (let i = from; i <= to; i++) out.push(`  ${i + 1}${i === h ? ':' : '-'} ${clip((lines[i] ?? '').trim(), 160)}`);
+      for (let i = from; i <= to; i++) out.push(`${i + 1}${i === h ? ':' : '-'} ${clipAround(lines[i] ?? '', re)}`);
       lastShown = to;
+      shown += 1;
     }
   }
-  if (total === 0) return `No matches for "${input.query}" in ${scanned} file(s).`;
-  const shown = out.filter((l) => /^ {2}\d+:/.test(l)).length;
-  return `${total} match(es) in ${filesWithHits} file(s) (${scanned} scanned)${shown < total ? `, showing ${shown}` : ''}\n${out.join('\n')}`;
+  if (total === 0) return `no matches (${scanned} files)`;
+  const head = `${total} hits, ${filesWithHits} files${shown < total ? `, ${shown} shown` : ''}`;
+  const tail = unshown.length > 0 ? `\nalso: ${unshown.slice(0, 15).join(' ')}${unshown.length > 15 ? ` +${unshown.length - 15} files` : ''}` : '';
+  return `${head}\n${out.join('\n')}${tail}`;
 }
 
 // ───────────────────────── digest_log ─────────────────────────
 
 export async function digestLog(root: string, input: { path?: string | undefined; text?: string | undefined; maxLines: number }): Promise<string> {
-  if (!input.path && !input.text) throw new ToolError('Provide either "path" or "text".');
+  if (!input.path && !input.text) throw new ToolError('Provide "path" (preferred) or "text".');
   let source = input.text ?? '';
   if (input.path) {
     const f = await resolveInside(root, input.path);
-    source = await readText(f.abs, f.rel);
+    source = await readText(f.abs, f.rel, MAX_BIG_BYTES);
   }
   const d = digest(source, input.maxLines);
   return d.text + saved(d.text.length, source.length);
@@ -220,7 +237,7 @@ export async function digestLog(root: string, input: { path?: string | undefined
 
 export async function jsonShapeTool(root: string, input: { path: string }): Promise<string> {
   const f = await resolveInside(root, input.path);
-  const text = await readText(f.abs, f.rel);
+  const text = await readText(f.abs, f.rel, MAX_BIG_BYTES);
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -234,23 +251,5 @@ export async function jsonShapeTool(root: string, input: { path: string }): Prom
     }
   }
   const body = jsonShape(value);
-  return `${f.rel} (${Math.round(text.length / 1024)} KB)\n${body}${saved(body.length, text.length)}`;
-}
-
-// ───────────────────────── estimate_tokens ─────────────────────────
-
-export async function estimateTokens(root: string, input: { paths: string[]; top: number }): Promise<string> {
-  const rows: Array<{ rel: string; tokens: number }> = [];
-  for (const p of input.paths) {
-    const r = await resolveInside(root, p);
-    const stat = await fs.stat(r.abs);
-    if (stat.isDirectory()) {
-      for await (const f of walk(r.abs, root)) rows.push({ rel: f.rel, tokens: tok(f.size) });
-    } else {
-      rows.push({ rel: r.rel, tokens: tok(stat.size) });
-    }
-  }
-  const total = rows.reduce((s, r) => s + r.tokens, 0);
-  const top = [...rows].sort((a, b) => b.tokens - a.tokens).slice(0, input.top);
-  return [`${rows.length} file(s), ≈${fmtTokens(total)} tokens if read completely (estimate, ~3.7 chars/token)`, ...top.map((r) => `  ≈${fmtTokens(r.tokens).padStart(6)}  ${r.rel}`)].join('\n');
+  return `${f.rel} ~${fmtTokens(tok(text.length))} tok\n${body}${saved(body.length, text.length)}`;
 }

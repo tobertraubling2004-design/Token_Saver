@@ -16,5 +16,5 @@
     "declaration": false,
     "sourceMap": false
   },
-  "include": ["src", "tests", "vitest.config.ts"]
+  "include": ["src", "tests", "bench", "vitest.config.ts"]
 }
