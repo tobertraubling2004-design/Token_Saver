@@ -35,6 +35,7 @@
     "godot"
   ],
   "license": "MIT",
+  "author": "tobertraubling2004-design (https://github.com/tobertraubling2004-design)",
   "engines": {
     "node": ">=20"
   },
