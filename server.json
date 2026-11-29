@@ -1,0 +1,16 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+  "name": "io.github.tobertraubling2004-design/token-saver",
+  "title": "Token Saver",
+  "description": "Compact views instead of whole files: outlines, functions, callers, diffs, test failures.",
+  "repository": { "url": "https://github.com/tobertraubling2004-design/Token_Saver", "source": "github" },
+  "version": "1.2.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "token-saver",
+      "version": "1.2.0",
+      "transport": { "type": "stdio" }
+    }
+  ]
+}

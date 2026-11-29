@@ -58,13 +58,14 @@ afterAll(async () => {
 });
 
 describe('surface', () => {
-  it('lists seven tools with terse definitions and sends usage instructions', async () => {
+  it('lists ten tools with terse definitions and sends usage instructions', async () => {
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(7);
+    expect(tools).toHaveLength(10);
     // Tool definitions are sent with every request: keep them small.
-    expect(JSON.stringify(tools).length).toBeLessThan(4500);
+    const api = JSON.stringify(tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema })));
+    expect(api.length).toBeLessThan(4200);
     expect(client.getInstructions()).toContain('digest');
-    expect(client.getInstructions()!.length).toBeLessThan(600);
+    expect(client.getInstructions()!.length).toBeLessThan(900);
   });
 });
 
@@ -144,7 +145,7 @@ describe('search_compact', () => {
   });
 });
 
-describe('digest_log, json_shape', () => {
+describe('digest_log, data_shape', () => {
   it('digests a log file', async () => {
     const r = await call('digest_log', { path: 'app.log' });
     expect(r.text).toContain('×500');
@@ -158,13 +159,13 @@ describe('digest_log, json_shape', () => {
   });
 
   it('describes JSON structure', async () => {
-    const r = await call('json_shape', { path: 'data.json' });
+    const r = await call('data_shape', { path: 'data.json' });
     expect(r.text).toContain('items[100]:');
     expect(r.text).toMatch(/\[-\d+%: /);
   });
 
   it('rejects non-JSON', async () => {
-    expect((await call('json_shape', { path: 'src/util.py' })).isError).toBe(true);
+    expect((await call('data_shape', { path: 'src/util.py' })).isError).toBe(true);
   });
 
   it('project_map on a file reports its token cost', async () => {

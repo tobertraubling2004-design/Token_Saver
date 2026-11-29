@@ -1,9 +1,11 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, promises as fs } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { ToolError } from './fsutil.js';
-import { digestLog, fileOutline, jsonShapeTool, projectMap, readSlice, readSymbol, searchCompact } from './tools.js';
+import { MAX_BIG_BYTES, resolveInside, ToolError } from './fsutil.js';
+import { lineDelta } from './delta.js';
+import { report, Stats } from './stats.js';
+import { callers, dataShape, digestLog, fileOutline, gitDiffTool, projectMap, readSlice, readSymbol, searchCompact } from './tools.js';
 
 function readVersion(): string {
   try {
@@ -19,28 +21,24 @@ const MAX_OUTPUT_CHARS = 40_000;
 /** Command that condenses piped output, pointing at this very script. */
 export function digestCommand(): string {
   const self = process.argv[1];
-  return self && /\.(?:m?js|ts)$/.test(self) ? `node "${self}" digest` : 'npx -y token-saver-mcp digest';
+  return self && /\.(?:m?js|ts)$/.test(self) ? `node "${self}" digest` : 'npx -y token-saver digest';
 }
 
 export function instructions(): string {
   return [
     'Cheap read-only views; prefer them to full reads.',
-    'project_map: orient. file_outline: see a file. read_symbol/read_slice: read only what you need.',
-    'search_compact: grep. json_shape: big JSON. digest_log: logs.',
+    'project_map: orient. file_outline: see a file. read_symbol/read_slice: read only what you need. callers: who calls a function.',
+    'search_compact: grep. data_shape: JSON/YAML/CSV. git_diff: review changes. digest_log: logs and test output.',
     `Long command output: pipe it, e.g. \`npm test 2>&1 | ${digestCommand()}\`.`,
+    'A repeated file read answers "unchanged" or only the delta; ask again for the full text.',
     'To edit, Read with offset/limit taken from the line numbers shown.',
   ].join(' ');
 }
 
-async function respond(run: () => Promise<string>): Promise<CallToolResult> {
-  try {
-    let text = await run();
-    if (text.length > MAX_OUTPUT_CHARS) text = `${text.slice(0, MAX_OUTPUT_CHARS)}\n[output truncated – narrow the request]`;
-    return { content: [{ type: 'text', text }] };
-  } catch (error) {
-    const msg = error instanceof ToolError ? error.message : `Unexpected error: ${error instanceof Error ? error.message : String(error)}`;
-    return { isError: true, content: [{ type: 'text', text: msg }] };
-  }
+interface Out {
+  text: string;
+  /** Characters the built-in alternative would have returned (for the savings statistic). */
+  base?: number | undefined;
 }
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
@@ -50,38 +48,99 @@ const int = (min: number, max: number) => z.number().refine((n) => Number.isInte
 const pathField = (d: string) => str(1024).describe(d);
 const optPath = (d: string) => str(1024).optional().describe(d);
 
-/** `root` is the only directory tree the server may read (symlink-safe). */
-export function createServer(root: string): McpServer {
-  const server = new McpServer({ name: 'token-saver-mcp', version: VERSION }, { instructions: instructions() });
+/** Size of a file inside root, or undefined. */
+async function sizeOf(root: string, p: string | undefined): Promise<{ abs: string; size: number; mtime: number } | undefined> {
+  if (!p) return undefined;
+  try {
+    const r = await resolveInside(root, p);
+    const st = await fs.stat(r.abs);
+    return st.isFile() && st.size <= MAX_BIG_BYTES ? { abs: r.abs, size: st.size, mtime: st.mtimeMs } : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
-  const tool = (name: string, description: string, inputSchema: z.ZodRawShape, run: (a: never) => Promise<string>): void => {
-    server.registerTool(name, { description, inputSchema, annotations: READ_ONLY }, ((a: never) => respond(() => run(a))) as never);
+interface CacheEntry {
+  stamp: string;
+  text: string;
+  /** The last answer was a stub ("unchanged"/delta): the next identical call gets the full text. */
+  stub: boolean;
+}
+
+/** `root` is the only directory tree the server may read (symlink-safe). */
+export function createServer(root: string, stats = new Stats()): McpServer {
+  const server = new McpServer({ name: 'token-saver', version: VERSION }, { instructions: instructions() });
+  const cache = new Map<string, CacheEntry>();
+  const noCache = Boolean(process.env.TOKEN_SAVER_NO_CACHE);
+
+  async function respond(name: string, args: Record<string, unknown>, run: () => Promise<Out>, cacheable: boolean): Promise<CallToolResult> {
+    try {
+      const file = cacheable ? await sizeOf(root, args.path as string | undefined) : undefined;
+      const key = `${name}\0${JSON.stringify(args)}`;
+      const prev = file && !noCache ? cache.get(key) : undefined;
+      const stamp = file ? `${file.mtime}:${file.size}` : '';
+      let { text, base } = await run();
+      if (text.length > MAX_OUTPUT_CHARS) text = `${text.slice(0, MAX_OUTPUT_CHARS)}\n[output truncated – narrow the request]`;
+      let reply = text;
+      if (prev && !prev.stub) {
+        if (prev.stamp === stamp || prev.text === text) {
+          reply = `${args.path}: unchanged since your last ${name} call. Call again for the full text.`;
+        } else {
+          const delta = lineDelta(prev.text, text);
+          if (delta.length < text.length * 0.6) reply = `${args.path}: changed since your last ${name} call; delta (- old, + new):\n${delta}\nCall again for the full text.`;
+        }
+        if (reply !== text) base = text.length;
+      }
+      if (file && !noCache) cache.set(key, { stamp, text, stub: reply !== text });
+      if (name !== 'savings') stats.add(name, reply.length, base);
+      return { content: [{ type: 'text', text: reply }] };
+    } catch (error) {
+      const msg = error instanceof ToolError ? error.message : `Unexpected error: ${error instanceof Error ? error.message : String(error)}`;
+      return { isError: true, content: [{ type: 'text', text: msg }] };
+    }
+  }
+
+  /** Register a tool. File tools are cached; their baseline is the file size. */
+  const tool = <A extends Record<string, unknown>>(
+    name: string,
+    description: string,
+    inputSchema: z.ZodRawShape,
+    run: (a: A) => Promise<string | Out>,
+    opts: { cache?: boolean; base?: (a: A) => Promise<number | undefined> } = {},
+  ): void => {
+    const handler = (a: A) =>
+      respond(
+        name,
+        a,
+        async () => {
+          const r = await run(a);
+          const out = typeof r === 'string' ? { text: r } : r;
+          return { text: out.text, base: out.base ?? (opts.base ? await opts.base(a) : undefined) };
+        },
+        opts.cache ?? false,
+      );
+    server.registerTool(name, { description, inputSchema, annotations: READ_ONLY }, handler as never);
   };
+  const fileBase = async (a: { path?: string }) => (await sizeOf(root, a.path))?.size;
 
   tool(
     'project_map',
     'Folder tree with token cost per entry (gitignore applied). Use first.',
-    {
-      path: optPath('Dir (default root)'),
-      depth: int(1, 8).default(3),
-      maxPerDir: int(5, 200).default(20),
-    },
+    { path: optPath('Dir (default root)'), depth: int(1, 8).default(3), maxPerDir: int(5, 200).default(20) },
     (a: { path?: string; depth: number; maxPerDir: number }) => projectMap(root, a),
   );
 
-  tool('file_outline', 'Functions/classes/types/headings of a file with line numbers.', { path: pathField('File') }, (a: { path: string }) =>
-    fileOutline(root, a),
-  );
+  tool('file_outline', 'Functions/classes/types/headings of a file with line numbers.', { path: pathField('File') }, (a: { path: string }) => fileOutline(root, a), {
+    cache: true,
+    base: fileBase,
+  });
 
   tool(
     'read_symbol',
     'Body of one function/class by name.',
-    {
-      path: pathField('File'),
-      symbol: str(200).describe('Name, case-insensitive, partial ok'),
-      maxLines: int(5, 400).default(120),
-    },
+    { path: pathField('File'), symbol: str(200).describe('Name, case-insensitive, partial ok'), maxLines: int(5, 400).default(120) },
     (a: { path: string; symbol: string; maxLines: number }) => readSymbol(root, a),
+    { cache: true, base: fileBase },
   );
 
   tool(
@@ -89,6 +148,14 @@ export function createServer(root: string): McpServer {
     'Lines start-end (1-based, max 400).',
     { path: pathField('File'), startLine: int(1, 1_000_000), endLine: int(1, 1_000_000) },
     (a: { path: string; startLine: number; endLine: number }) => readSlice(root, a),
+    { cache: true, base: fileBase },
+  );
+
+  tool(
+    'callers',
+    'Call sites of a function across the project, each with its enclosing function.',
+    { symbol: str(200), path: optPath('Dir or file'), glob: str(200).optional(), maxResults: int(1, 200).default(40) },
+    (a: { symbol: string; path?: string; glob?: string; maxResults: number }) => callers(root, a),
   );
 
   tool(
@@ -107,19 +174,35 @@ export function createServer(root: string): McpServer {
   );
 
   tool(
-    'digest_log',
-    'Condense a log: repeats grouped (×N), errors/warnings kept. Pass path; text only for output you already have.',
+    'git_diff',
+    'Compact git diff: changed lines per function, no context. Default: uncommitted changes vs HEAD.',
     {
-      path: optPath('Log file'),
-      text: z.string().max(2_000_000).optional(),
-      maxLines: int(10, 300).default(60),
+      ref: str(200).optional().describe('e.g. HEAD~3, main...HEAD'),
+      path: optPath('Limit to path'),
+      staged: z.boolean().default(false),
+      stat: z.boolean().default(false).describe('Files only'),
+      maxLines: int(20, 1000).default(200),
     },
-    (a: { path?: string; text?: string; maxLines: number }) => digestLog(root, a),
+    async (a: { ref?: string; path?: string; staged: boolean; stat: boolean; maxLines: number }) => {
+      const r = await gitDiffTool(root, a);
+      return { text: r.text, base: r.raw };
+    },
   );
 
-  tool('json_shape', 'Structure of a JSON/JSONL file: keys, array lengths, sample values.', { path: pathField('File') }, (a: { path: string }) =>
-    jsonShapeTool(root, a),
+  tool(
+    'digest_log',
+    'Condense a log or test output: test failures only, else repeats grouped (×N) with errors kept. Pass path; text only for output you already have.',
+    { path: optPath('Log file'), text: z.string().max(2_000_000).optional(), maxLines: int(10, 300).default(60) },
+    (a: { path?: string; text?: string; maxLines: number }) => digestLog(root, a),
+    { base: fileBase },
   );
+
+  tool('data_shape', 'Structure of JSON/JSONL/YAML/CSV (keys, types, counts, samples) or Markdown sections.', { path: pathField('File') }, (a: { path: string }) => dataShape(root, a), {
+    cache: true,
+    base: fileBase,
+  });
+
+  tool('savings', 'Tokens saved this session and all time.', {}, async () => report(stats));
 
   return server;
 }
