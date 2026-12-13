@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0
+
+- **Solution memory**: `remember` saves a finished solution (title, tags, content) for later sessions, `recall` finds it again by keywords (one line per hit) and loads one in full by `id`. Reuse instead of solving and writing the same thing again.
+- Per project by default, `scope: "global"` for every project. Stored outside the project in `~/.local/state/token-saver/memory/`. Same title or id updates instead of duplicating; content with API keys, tokens or private keys is refused.
+- **Prompt hook** (plugin): names up to three saved solutions that fit the prompt in one short line; adds nothing when none fits. `TOKEN_SAVER_RECALL_HOOK=off` turns it off.
+- `token-saver memory [query]` and `token-saver memory --show <id>` on the command line; `savings` reports how often saved solutions were reused.
+- `TOKEN_SAVER_NO_MEMORY=1` turns the feature off entirely (tool definitions stay at the 1.2 size).
+
 ## 1.2.0
 
 - **`git_diff`**: changed lines per function without context, lockfile bodies skipped, long hunks shortened (−64% vs `git diff` on 40 real commits). Also as CLI: `git diff | token-saver diff`.

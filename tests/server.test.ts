@@ -58,14 +58,14 @@ afterAll(async () => {
 });
 
 describe('surface', () => {
-  it('lists ten tools with terse definitions and sends usage instructions', async () => {
+  it('lists twelve tools with terse definitions and sends usage instructions', async () => {
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(10);
+    expect(tools).toHaveLength(12);
     // Tool definitions are sent with every request: keep them small.
     const api = JSON.stringify(tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema })));
-    expect(api.length).toBeLessThan(4200);
+    expect(api.length).toBeLessThan(5300);
     expect(client.getInstructions()).toContain('digest');
-    expect(client.getInstructions()!.length).toBeLessThan(900);
+    expect(client.getInstructions()!.length).toBeLessThan(1200);
   });
 });
 

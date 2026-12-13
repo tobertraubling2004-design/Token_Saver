@@ -4,6 +4,7 @@ import path from 'node:path';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { smartDigest as digest } from './digest.js';
 import { compactDiff } from './diff.js';
+import { Memory, memoryDisabled } from './memory.js';
 import { createServer, VERSION } from './server.js';
 import { report, Stats } from './stats.js';
 
@@ -18,7 +19,7 @@ if (args.includes('--help') || args.includes('-h')) {
 MCP server (stdio) that returns compact views of project files to save tokens.
 
 Tools: project_map, file_outline, read_symbol, read_slice, callers, search_compact,
-       git_diff, digest_log, data_shape, savings
+       git_diff, digest_log, data_shape, recall, remember, savings
 
 Usage:
   token-saver [--root <dir>]          start the MCP server
@@ -26,18 +27,60 @@ Usage:
   token-saver digest <file> [--max <lines>]
   git diff | token-saver diff [--max <lines>]
   token-saver stats                   all-time token savings
+  token-saver memory [query]          saved solutions of this project (+ global)
+  token-saver memory --show <id>      one saved solution in full
 
 Root (the only tree the server may read): --root <dir>, env TOKEN_SAVER_ROOT,
 env CLAUDE_PROJECT_DIR, or the current directory.
 Env: TOKEN_SAVER_QUIET=1 hides the savings footer,
      TOKEN_SAVER_NO_GITIGNORE=1 disables .gitignore filtering,
      TOKEN_SAVER_NO_CACHE=1 disables "unchanged" answers for repeated reads,
-     TOKEN_SAVER_NO_STATS=1 disables the stats file (~/.local/state/token-saver).`);
+     TOKEN_SAVER_NO_STATS=1 disables the stats file (~/.local/state/token-saver),
+     TOKEN_SAVER_NO_MEMORY=1 disables the solution memory (recall/remember),
+     TOKEN_SAVER_MEMORY_DIR sets where it is kept (default <stats dir>/memory).`);
   process.exit(0);
 }
 
 if (args[0] === 'stats') {
   process.stdout.write(`${report(new Stats(false), false)}\n`);
+  process.exit(0);
+}
+
+/** Project root for CLI and hooks: CLAUDE_PROJECT_DIR, TOKEN_SAVER_ROOT or a fallback. */
+const cliRoot = (fallback: string): string => {
+  const r = process.env.TOKEN_SAVER_ROOT ?? process.env.CLAUDE_PROJECT_DIR ?? fallback;
+  try {
+    return realpathSync(path.resolve(r));
+  } catch {
+    return path.resolve(r);
+  }
+};
+
+if (args[0] === 'memory') {
+  const show = args.indexOf('--show');
+  const mem = new Memory(cliRoot(process.cwd()));
+  try {
+    process.stdout.write(`${show >= 0 ? mem.get(args[show + 1] ?? '') : mem.search(args.slice(1).join(' ') || undefined, 50)}\n`);
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : String(e));
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
+// Claude Code UserPromptSubmit hook: names saved solutions that fit the prompt (stdout becomes context).
+if (args[0] === 'recall-hook') {
+  try {
+    if (!memoryDisabled() && (process.env.TOKEN_SAVER_RECALL_HOOK ?? '').toLowerCase() !== 'off') {
+      const chunks: Buffer[] = [];
+      for await (const c of process.stdin) chunks.push(c as Buffer);
+      const input = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { prompt?: string; cwd?: string };
+      const hint = typeof input.prompt === 'string' ? new Memory(cliRoot(input.cwd ?? process.cwd())).hint(input.prompt.slice(0, 4000)) : '';
+      if (hint) process.stdout.write(`${hint}\n`);
+    }
+  } catch {
+    /* never block a prompt */
+  }
   process.exit(0);
 }
 

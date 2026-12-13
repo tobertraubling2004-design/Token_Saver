@@ -1,8 +1,8 @@
 {
   "name": "token-saver",
   "mcpName": "io.github.tobertraubling2004-design/token-saver",
-  "version": "1.2.0",
-  "description": "Claude Code plugin and MCP server that cuts reading tokens: outlines, single functions, callers, compact git diffs, test-failure filter, log digests, JSON/YAML/CSV shapes and a read cache.",
+  "version": "1.3.0",
+  "description": "Claude Code plugin and MCP server that cuts reading tokens: outlines, single functions, callers, compact git diffs, test-failure filter, log digests, JSON/YAML/CSV shapes, a read cache and a memory of solutions from earlier sessions.",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
@@ -35,6 +35,7 @@
     "git-diff",
     "godot",
     "mcp",
+    "memory",
     "model-context-protocol",
     "test-output",
     "tokens",

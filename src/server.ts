@@ -4,6 +4,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { MAX_BIG_BYTES, resolveInside, ToolError } from './fsutil.js';
 import { lineDelta } from './delta.js';
+import { MAX_CONTENT, Memory, memoryDisabled } from './memory.js';
 import { report, Stats } from './stats.js';
 import { callers, dataShape, digestLog, fileOutline, gitDiffTool, projectMap, readSlice, readSymbol, searchCompact } from './tools.js';
 
@@ -32,6 +33,9 @@ export function instructions(): string {
     `Long command output: pipe it, e.g. \`npm test 2>&1 | ${digestCommand()}\`.`,
     'A repeated file read answers "unchanged" or only the delta; ask again for the full text.',
     'To edit, Read with offset/limit taken from the line numbers shown.',
+    ...(memoryDisabled()
+      ? []
+      : ['Solution memory: before writing a non-trivial solution, recall with a few keywords and reuse a fit. After solving something reusable (fix, snippet, command, setup), remember it: short title, tags, the essential solution.']),
   ].join(' ');
 }
 
@@ -42,6 +46,8 @@ interface Out {
 }
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
+/** remember/recall write only token-saver's own memory files, never the project. */
+const WRITES = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
 // Bounds are checked with refine() so they stay out of the JSON schema the model pays for on every request.
 const str = (max: number) => z.string().refine((s) => s.length > 0 && s.length <= max, `must be 1-${max} chars`);
 const int = (min: number, max: number) => z.number().refine((n) => Number.isInteger(n) && n >= min && n <= max, `must be an integer ${min}-${max}`);
@@ -106,7 +112,7 @@ export function createServer(root: string, stats = new Stats()): McpServer {
     description: string,
     inputSchema: z.ZodRawShape,
     run: (a: A) => Promise<string | Out>,
-    opts: { cache?: boolean; base?: (a: A) => Promise<number | undefined> } = {},
+    opts: { cache?: boolean; base?: (a: A) => Promise<number | undefined>; writes?: boolean } = {},
   ): void => {
     const handler = (a: A) =>
       respond(
@@ -119,7 +125,7 @@ export function createServer(root: string, stats = new Stats()): McpServer {
         },
         opts.cache ?? false,
       );
-    server.registerTool(name, { description, inputSchema, annotations: READ_ONLY }, handler as never);
+    server.registerTool(name, { description, inputSchema, annotations: opts.writes ? WRITES : READ_ONLY }, handler as never);
   };
   const fileBase = async (a: { path?: string }) => (await sizeOf(root, a.path))?.size;
 
@@ -202,7 +208,39 @@ export function createServer(root: string, stats = new Stats()): McpServer {
     base: fileBase,
   });
 
-  tool('savings', 'Tokens saved this session and all time.', {}, async () => report(stats));
+  const memory = memoryDisabled() ? undefined : new Memory(root);
+  tool('savings', 'Tokens saved this session and all time.', {}, async () => [report(stats), memory?.summary()].filter(Boolean).join('\n'));
+
+  if (memory) {
+    tool(
+      'recall',
+      'Find solutions saved in earlier sessions (keywords) before solving something again; id loads one in full.',
+      { query: str(500).optional(), id: str(20).optional(), limit: int(1, 20).default(5) },
+      async (a: { query?: string; id?: string; limit: number }) => (a.id ? memory.get(a.id) : memory.search(a.query, a.limit)),
+      { writes: true },
+    );
+    tool(
+      'remember',
+      'Save a finished, reusable solution for later sessions. Same title or id updates it. No secrets.',
+      {
+        title: str(200).optional().describe('What it solves, searchable'),
+        content: z.string().max(MAX_CONTENT).optional().describe('The solution: code, commands, steps'),
+        tags: z.array(str(40)).max(12).optional().describe("Keywords, also in the user's language"),
+        scope: z.enum(['project', 'global']).default('project').describe('global: useful in any project'),
+        id: str(20).optional().describe('Update or delete this one'),
+        delete: z.boolean().default(false),
+      },
+      async (a: { title?: string; content?: string; tags?: string[]; scope: 'project' | 'global'; id?: string; delete: boolean }) => {
+        if (a.delete) {
+          if (!a.id) throw new ToolError('delete needs id.');
+          return memory.forget(a.id);
+        }
+        if (!a.title || !a.content) throw new ToolError('title and content are required.');
+        return memory.remember({ title: a.title, content: a.content, tags: a.tags, scope: a.scope, id: a.id });
+      },
+      { writes: true },
+    );
+  }
 
   return server;
 }

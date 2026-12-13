@@ -15,7 +15,7 @@ npm run dev -- --root .
 
 ## Guidelines
 
-- **Read-only and sandboxed.** Every path must go through `resolveInside`. Tools never write, spawn processes or use the network.
+- **Read-only and sandboxed.** Every path must go through `resolveInside`. Tools never write to the project, spawn processes or use the network. The only writes are token-saver's own state files (stats, solution memory) outside the project.
 - **Fewer tokens is the feature.** New tools should return compact output and, where it makes sense, report the saving via `saved()`.
 - **Validate input with Zod** and describe every field.
 - **Never crash.** Tool bodies run inside `respond()`; throw `ToolError` for expected problems.

@@ -3,9 +3,9 @@
 [![CI](https://github.com/tobertraubling2004-design/Token_Saver/actions/workflows/ci.yml/badge.svg)](https://github.com/tobertraubling2004-design/Token_Saver/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A Claude Code plugin and [MCP](https://modelcontextprotocol.io) server that makes Claude **read less and still understand more**. Instead of whole files, raw diffs, pages of test output or giant JSON, Claude gets compact views: outlines, single functions, call sites, changed lines per function, failing tests only, data shapes. Files it has already seen come back as "unchanged".
+A Claude Code plugin and [MCP](https://modelcontextprotocol.io) server that makes Claude **read less and still understand more**. Instead of whole files, raw diffs, pages of test output or giant JSON, Claude gets compact views: outlines, single functions, call sites, changed lines per function, failing tests only, data shapes. Files it has already seen come back as "unchanged". And a **solution memory** lets Claude reuse what it already worked out in an earlier session instead of solving and writing it again.
 
-Read-only, sandboxed to the project folder, no network.
+Read-only on your project, sandboxed to the project folder, no network.
 
 ## Measured savings
 
@@ -30,7 +30,7 @@ How it was measured, so you can judge it:
 - Baselines are conservative: Read is capped at 2,000 lines / 25k tokens, Grep at 250 lines, Bash output at 30,000 characters, as in Claude Code. Real full reads are often larger.
 - Tokens are counted with the o200k tokenizer because Claude's tokenizer is not public. Absolute numbers differ, ratios are comparable.
 - The "Edit" row counts the extra partial Read that Claude Code's Edit tool needs. The "Re-read" row assumes the file is still in context; if it is not, Claude asks again and gets the full text.
-- Fixed cost: the 10 tool definitions take about 870 tokens per request (o200k). One avoided full read usually pays that back.
+- Fixed cost: the 12 tool definitions take about 1,110 tokens per request (o200k), 240 of them for the solution memory. One avoided full read usually pays that back.
 
 `savings` (tool) or `token-saver stats` (CLI) shows what it saved for you, per session and all time.
 
@@ -44,7 +44,9 @@ How it was measured, so you can judge it:
 
 On Claude Code older than 2.1.275: `/plugin marketplace add tobertraubling2004-design/Token_Saver`, then `/plugin install token-saver@token-saver`.
 
-The plugin brings the bundled server (no `npm install`) and a `Read` hook. It blocks a full Read once, with a short reason, when the file is large (≈6k tokens or more: use the cheaper tools) or unchanged since Claude read it in this session (it is already in context). Repeating the same Read always goes through. `TOKEN_SAVER_GUARD=off` disables the hook, `TOKEN_SAVER_GUARD_TOKENS=12000` changes the threshold.
+The plugin brings the bundled server (no `npm install`), a `Read` hook and a prompt hook for the solution memory. It blocks a full Read once, with a short reason, when the file is large (≈6k tokens or more: use the cheaper tools) or unchanged since Claude read it in this session (it is already in context). Repeating the same Read always goes through. `TOKEN_SAVER_GUARD=off` disables the hook, `TOKEN_SAVER_GUARD_TOKENS=12000` changes the threshold.
+
+**Update** to a new version: in Claude Code run `/plugin`, open **Installed**, select `token-saver`, choose **Update now**, then `/reload-plugins` (or restart). From a shell: `claude plugin update token-saver@token-saver`. To get updates automatically, turn on auto-update for the `token-saver` marketplace in `/plugin` → **Marketplaces**.
 
 ### MCP server only
 
@@ -86,9 +88,25 @@ Claude Desktop (`claude_desktop_config.json`):
 | `git_diff` | `git diff` | Changed lines per function, no context lines; lockfiles counted only; `stat` for files only |
 | `digest_log` | Pasting logs or test output | Test runs: failures with their error and location plus the summary. Other logs: repeats grouped (`×200`), errors kept |
 | `data_shape` | Reading big JSON/JSONL/YAML/CSV | Keys, types, counts, maps collapsed, one sample per field; CSV columns with types and value sets |
+| `recall` | Working out and writing a solution again | Saved solutions that match a few keywords (one line each); with `id`, one in full |
+| `remember` | – | Saves a finished solution (title, tags, content) for later sessions; same title or `id` updates, `delete` removes |
 | `savings` | – | Tokens saved this session and all time |
 
 `file_outline`, `read_symbol`, `read_slice` and `data_shape` remember what they returned. Asking for the same thing again answers "unchanged" or only the changed lines; asking a third time returns the full text.
+
+### Solution memory
+
+Much of what costs tokens is not reading but solving the same thing again: the same fix, the same setup, the same helper function, a week later in a new chat. `remember` stores a finished solution, `recall` finds it again by keywords.
+
+- **Cheap to search**: `recall` with a query returns one line per hit (id, title, tags, size). Only `recall` with an `id` loads the full text, and only the one that fits.
+- **Found automatically**: the plugin's prompt hook compares each prompt you send with the saved titles and tags. When something fits well, Claude gets one short line like `saved solutions that may fit: 3fa9c1 "Save game settings in Godot" ~420 tok`. Nothing fits, nothing is added.
+- **Per project and global**: solutions are saved for the current project by default; `scope: "global"` makes them show up in every project.
+- **Outside your project**: stored as JSON in `~/.local/state/token-saver/memory/` (one file per project, plus `global.json`). Nothing is written into the project folder.
+- **No secrets**: content that looks like an API key, token or private key is refused.
+- Same title or `id` updates an entry instead of adding a duplicate; saving reports similar entries so they can be merged.
+- `token-saver memory [query]` lists what is saved, `token-saver memory --show <id>` prints one entry.
+
+Keyword search, no embeddings: titles and tags decide what is found, so Claude is asked to tag in your language too.
 
 Command output can be condensed before it reaches the context; the server tells Claude the exact command:
 
@@ -109,11 +127,14 @@ Outlines: TypeScript/JavaScript, Python, GDScript (Godot), C/C++ (incl. Unreal h
 | `TOKEN_SAVER_NO_CACHE=1` | Always return full text on repeated reads (server and hook) |
 | `TOKEN_SAVER_NO_STATS=1` | Do not keep the stats file |
 | `TOKEN_SAVER_STATS_DIR` | Where the stats file lives (default `~/.local/state/token-saver`) |
+| `TOKEN_SAVER_NO_MEMORY=1` | Turn off the solution memory (no `recall`/`remember` tools, no prompt hook) |
+| `TOKEN_SAVER_MEMORY_DIR` | Where saved solutions live (default `<stats dir>/memory`) |
+| `TOKEN_SAVER_RECALL_HOOK=off` | Keep the memory tools, but do not check prompts automatically |
 
 ## Safety
 
 - Read-only on your project: no writes, no shell, no network. The only process it starts is `git diff` (no shell, refs validated) for `git_diff`.
-- The only file it writes is its own stats file (see above), outside the project.
+- The only files it writes are its own stats file and the solution memory (see above), both outside the project.
 - Paths outside the root, including symlinks pointing out, are rejected.
 - Binary files, lockfiles and build/cache folders are skipped.
 - Bad input never crashes the server; errors come back as tool results.
