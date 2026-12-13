@@ -10,6 +10,7 @@
  *   Read  = "<n>\t<line>" per line, first 2000 lines, at most 25k tokens (the Read tool's limits)
  *   Grep  = `rg -n` output, case-sensitive literal, first 250 lines (Grep's default head_limit)
  *   Bash  = raw output, at most 30,000 characters (Claude Code truncates Bash output there)
+ *   git   = `git diff` with default context, as Bash output (same 30,000 cap)
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
@@ -30,7 +31,8 @@ const list = (flag: string): string[] => {
 };
 const repos = list('--repos').map((p) => realpathSync(p));
 const logs = list('--logs').map((p) => realpathSync(p));
-const jsons = list('--json').map((p) => realpathSync(p));
+const jsons = [...list('--json'), ...list('--data')].map((p) => realpathSync(p));
+const tests = list('--tests').map((p) => realpathSync(p));
 const v1Dir = list('--v1')[0];
 const v1: Tools | undefined = v1Dir ? await import(path.resolve(v1Dir, 'tools.js')) : undefined;
 
@@ -102,6 +104,36 @@ for (const root of repos) {
     const q = { query: c.sym, regex: false, caseSensitive: true, maxResults: 30, context: 0 };
     add(`Search a symbol (search_compact vs Grep)`, base, T(await v2.searchCompact(root, q)), v1 ? T(await v1.searchCompact(root, q)) : undefined);
   }
+  // Callers: who calls these functions, vs a Grep for `name(`.
+  for (const c of sample.slice(0, 10)) {
+    const name = c.sym.replace(/^.*(?:::|\.)/, '');
+    if (!/^[\w$]+$/.test(name)) continue;
+    let rg = '';
+    try {
+      rg = execFileSync('rg', ['-n', '--', `\\b${name}\\s*\\(`, root], { encoding: 'utf8', maxBuffer: 64 << 20 });
+    } catch (e) {
+      rg = (e as { stdout?: string }).stdout ?? '';
+    }
+    const base = T(rg.split('\n').slice(0, 250).join('\n').replaceAll(`${root}/`, ''));
+    add(`Find callers (callers vs Grep)`, base, T(await v2.callers(root, { symbol: name, maxResults: 40 })));
+  }
+  // Review the last commits: compact diff vs plain git diff.
+  for (let i = 0; i < 10; i++) {
+    let raw = '';
+    try {
+      raw = execFileSync('git', ['-C', root, 'diff', `HEAD~${i + 1}`, `HEAD~${i}`], { encoding: 'utf8', maxBuffer: 64 << 20 });
+    } catch {
+      break;
+    }
+    if (raw.trim() === '') continue;
+    const r = await v2.gitDiffTool(root, { ref: `HEAD~${i + 1}..HEAD~${i}`, staged: false, stat: false, maxLines: 200 });
+    add(`Review a commit (git_diff vs git diff)`, T(raw.slice(0, 30_000)), T(r.text));
+  }
+  // Re-reading an unchanged file: the cache answers with one line.
+  for (const c of sample) {
+    const text = readFileSync(path.join(root, c.rel), 'utf8');
+    add(`Re-read an unchanged file (cache vs Read)`, readBaseline(text), T(`${c.rel}: unchanged since your last file_outline call. Call again for the full text.`));
+  }
   console.error(`${name}: ${candidates.length} candidate files, ${sample.length} sampled`);
 }
 
@@ -113,11 +145,16 @@ for (const file of logs) {
   add(`Log / command output (digest vs Bash)`, base, T(await v2.digestLog(root, { path: p, maxLines: 60 })), v1 ? T(await v1.digestLog(root, { path: p, maxLines: 60 })) : undefined);
 }
 
+for (const file of tests) {
+  const text = readFileSync(file, 'utf8');
+  add(`Test output (digest vs Bash)`, T(text.slice(0, 30_000)), T(await v2.digestLog(path.dirname(file), { path: path.basename(file), maxLines: 60 })));
+}
+
 for (const file of jsons) {
   const text = readFileSync(file, 'utf8');
   const root = path.dirname(file);
   const p = path.basename(file);
-  add(`JSON structure (json_shape vs Read)`, readBaseline(text), T(await v2.jsonShapeTool(root, { path: p })), v1 ? T(await safe(() => v1.jsonShapeTool(root, { path: p }))) : undefined);
+  add(`Data structure: JSON/YAML/CSV (data_shape vs Read)`, readBaseline(text), T(await v2.jsonShapeTool(root, { path: p })), v1 ? T(await safe(() => v1.jsonShapeTool(root, { path: p }))) : undefined);
 }
 
 const pct = (a: number, b: number): string => `${Math.round((1 - a / b) * 100)}%`;

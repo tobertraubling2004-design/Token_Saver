@@ -1,7 +1,10 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { digest } from './digest.js';
+import { smartDigest } from './digest.js';
 import { clip, fmtTokens, MAX_BIG_BYTES, isBinaryName, MAX_SEARCH_BYTES, readText, resolveInside, ToolError, tokensFromChars, walk } from './fsutil.js';
+import { parseAllDocuments } from 'yaml';
+import { csvShape } from './csv.js';
+import { compactDiff, gitDiff } from './diff.js';
 import { jsonShape } from './jsonshape.js';
 import { blockEnd, outline, supportsOutline } from './outline.js';
 
@@ -82,7 +85,14 @@ export async function fileOutline(root: string, input: { path: string }): Promis
   if (!supportsOutline(f.rel)) return `${header}\nno outline for this type; use search_compact or read_slice`;
   const syms = outline(f.rel, lines);
   if (syms.length === 0) return `${header}\nno declarations`;
-  const body = syms.map((s) => `${s.line} ${s.sig}`).join('\n');
+  // Markdown: show what each section costs to read, so Claude can read only the part it needs.
+  const isMd = /\.mdx?$/i.test(f.rel);
+  const cost = (i: number): string => {
+    if (!isMd) return '';
+    const end = (syms[i + 1]?.line ?? lines.length + 1) - 1;
+    return ` ~${fmtTokens(tok(lines.slice((syms[i] as { line: number }).line, end).join('\n').length))}`;
+  };
+  const body = syms.map((s, i) => `${s.line} ${s.sig}${cost(i)}`).join('\n');
   return `${header}\n${body}${saved(body.length, text.length)}`;
 }
 
@@ -229,27 +239,101 @@ export async function digestLog(root: string, input: { path?: string | undefined
     const f = await resolveInside(root, input.path);
     source = await readText(f.abs, f.rel, MAX_BIG_BYTES);
   }
-  const d = digest(source, input.maxLines);
+  const d = smartDigest(source, input.maxLines);
   return d.text + saved(d.text.length, source.length);
 }
 
-// ───────────────────────── json_shape ─────────────────────────
+// ───────────────────────── data_shape ─────────────────────────
 
-export async function jsonShapeTool(root: string, input: { path: string }): Promise<string> {
+export async function dataShape(root: string, input: { path: string }): Promise<string> {
   const f = await resolveInside(root, input.path);
   const text = await readText(f.abs, f.rel, MAX_BIG_BYTES);
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    // JSON Lines fallback
-    const rows = splitLines(text).filter((l) => l.trim() !== '');
+  const ext = path.extname(f.rel).toLowerCase();
+  let body: string;
+  if (ext === '.csv' || ext === '.tsv') body = csvShape(text, ext);
+  else if (ext === '.md' || ext === '.mdx') return fileOutline(root, input);
+  else if (ext === '.yaml' || ext === '.yml') {
+    let docs: unknown[];
     try {
-      value = rows.slice(0, 200).map((l) => JSON.parse(l));
+      docs = parseAllDocuments(text, { prettyErrors: false }).map((d) => d.toJS({ maxAliasCount: 1000 }));
+    } catch (e) {
+      throw new ToolError(`${f.rel} is not valid YAML: ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`);
+    }
+    body = jsonShape(docs.length === 1 ? docs[0] : docs);
+  } else {
+    let value: unknown;
+    try {
+      value = JSON.parse(text);
     } catch {
-      throw new ToolError(`${f.rel} is not valid JSON or JSON Lines.`);
+      // JSON Lines fallback
+      const rows = splitLines(text).filter((l) => l.trim() !== '');
+      try {
+        value = rows.slice(0, 200).map((l) => JSON.parse(l));
+      } catch {
+        throw new ToolError(`${f.rel}: not JSON/JSONL/YAML/CSV.`);
+      }
+    }
+    body = jsonShape(value);
+  }
+  return `${f.rel} ~${fmtTokens(tok(text.length))} tok\n${body}${saved(body.length, text.length)}`;
+}
+
+/** @deprecated kept for the benchmark against 1.x */
+export const jsonShapeTool = dataShape;
+
+// ───────────────────────── callers ─────────────────────────
+
+/** Call sites of a function/method across the project, each with the function it sits in. */
+export async function callers(root: string, input: { symbol: string; path?: string | undefined; glob?: string | undefined; maxResults: number }): Promise<string> {
+  const name = input.symbol.replace(/^.*(?:::|\.)/, '');
+  if (!/^[\w$]+$/.test(name)) throw new ToolError('symbol must be an identifier');
+  const call = new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}\\s*(?:<[^<>()]*>)?\\s*\\(`);
+  const start = await resolveInside(root, input.path);
+  const globRe = input.glob ? globToRegExp(input.glob) : undefined;
+  const stat = await fs.stat(start.abs);
+  const files = stat.isDirectory() ? walk(start.abs, root) : (async function* () { yield { abs: start.abs, rel: start.rel, size: stat.size }; })();
+  const out: string[] = [];
+  const definedIn: string[] = [];
+  let total = 0;
+  let fileCount = 0;
+  for await (const f of files) {
+    if ((globRe && !globRe.test(f.rel)) || f.size > MAX_SEARCH_BYTES || !supportsOutline(f.rel) || f.rel.endsWith('.md')) continue;
+    let text: string;
+    try {
+      text = await fs.readFile(f.abs, 'utf8');
+    } catch {
+      continue;
+    }
+    if (!text.includes(name)) continue;
+    const lines = splitLines(text);
+    const hits = lines.flatMap((l, i) => (call.test(l) && !/^\s*(?:\/\/|#|\*)/.test(l) ? [i + 1] : []));
+    if (hits.length === 0) continue;
+    const syms = outline(f.rel, lines);
+    const defs = new Set(syms.filter((s) => s.name === name || s.name.endsWith(`::${name}`) || s.name.endsWith(`.${name}`)).map((s) => s.line));
+    const calls = hits.filter((h) => !defs.has(h));
+    if (defs.size > 0) definedIn.push(`${f.rel}:${[...defs].join(',')}`);
+    if (calls.length === 0) continue;
+    fileCount += 1;
+    total += calls.length;
+    for (const h of calls) {
+      if (out.length >= input.maxResults) break;
+      // Innermost enclosing symbol: the last one starting before the hit whose block reaches it.
+      let encl: string | undefined;
+      for (const s of syms) {
+        if (s.line > h) break;
+        if (s.kind !== 'h1' && blockEnd(f.rel, lines, s.line, 2000) >= h) encl = s.name;
+      }
+      out.push(`${f.rel}:${h}${encl ? ` ${encl}` : ''}: ${clip((lines[h - 1] ?? '').trim(), 100)}`);
     }
   }
-  const body = jsonShape(value);
-  return `${f.rel} ~${fmtTokens(tok(text.length))} tok\n${body}${saved(body.length, text.length)}`;
+  const head = `${name}: ${total} call sites in ${fileCount} files${out.length < total ? `, ${out.length} shown` : ''}${definedIn.length > 0 ? `; defined ${definedIn.slice(0, 5).join(' ')}` : ''}`;
+  return total === 0 ? `${head}\n(no calls found; try search_compact for other references)` : `${head}\n${out.join('\n')}`;
+}
+
+// ───────────────────────── git_diff ─────────────────────────
+
+export async function gitDiffTool(root: string, input: { ref?: string | undefined; path?: string | undefined; staged: boolean; stat: boolean; maxLines: number }): Promise<{ text: string; raw: number }> {
+  const rel = input.path ? (await resolveInside(root, input.path)).rel : undefined;
+  const raw = await gitDiff(root, { ref: input.ref, path: rel, staged: input.staged });
+  return { text: compactDiff(raw, { stat: input.stat, maxLines: input.maxLines }), raw: raw.length };
 }
