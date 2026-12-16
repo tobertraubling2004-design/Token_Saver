@@ -30,7 +30,7 @@ How it was measured, so you can judge it:
 - Baselines are conservative: Read is capped at 2,000 lines / 25k tokens, Grep at 250 lines, Bash output at 30,000 characters, as in Claude Code. Real full reads are often larger.
 - Tokens are counted with the o200k tokenizer because Claude's tokenizer is not public. Absolute numbers differ, ratios are comparable.
 - The "Edit" row counts the extra partial Read that Claude Code's Edit tool needs. The "Re-read" row assumes the file is still in context; if it is not, Claude asks again and gets the full text.
-- Fixed cost: the 12 tool definitions take about 1,110 tokens per request (o200k), 240 of them for the solution memory. One avoided full read usually pays that back.
+- Fixed cost per request (o200k, `npm run overhead`): about 1,520 tokens: 12 tool definitions ~1,200 (240 of them for the solution memory), server instructions ~260, the plugin's SessionStart rule ~70. One avoided full read usually pays that back.
 
 `savings` (tool) or `token-saver stats` (CLI) shows what it saved for you, per session and all time.
 
@@ -44,7 +44,14 @@ How it was measured, so you can judge it:
 
 On Claude Code older than 2.1.275: `/plugin marketplace add tobertraubling2004-design/Token_Saver`, then `/plugin install token-saver@token-saver`.
 
-The plugin brings the bundled server (no `npm install`), a `Read` hook and a prompt hook for the solution memory. It blocks a full Read once, with a short reason, when the file is large (≈6k tokens or more: use the cheaper tools) or unchanged since Claude read it in this session (it is already in context). Repeating the same Read always goes through. `TOKEN_SAVER_GUARD=off` disables the hook, `TOKEN_SAVER_GUARD_TOKENS=12000` changes the threshold.
+The plugin brings the bundled server (no `npm install`) and hooks that make Claude actually use it:
+
+- **Session start** (also after `/clear` and compaction): one short rule (~70 tokens) to prefer the token-saver tools. `TOKEN_SAVER_SESSION_HOOK=off` turns it off.
+- **Read**: blocks a full Read once, with a short reason, when the file is large (≈4k tokens or more: use the cheaper tools) or unchanged since Claude read it in this session (it is already in context).
+- **Bash**: blocks once `git diff` without `--stat` & co. (use `git_diff`), test/build/lint runs whose output is not piped or redirected (the hint gives the exact `| … digest` command) and `cat` of a large file.
+- **Prompt**: names saved solutions that fit (solution memory).
+
+Repeating the same Read or command always goes through. `TOKEN_SAVER_GUARD=off` disables the Read and Bash hook, `TOKEN_SAVER_GUARD_BASH=off` only the Bash part, `TOKEN_SAVER_GUARD_TOKENS=12000` changes the threshold.
 
 **Update** to a new version: in Claude Code run `/plugin`, open **Installed**, select `token-saver`, choose **Update now**, then `/reload-plugins` (or restart). From a shell: `claude plugin update token-saver@token-saver`. To get updates automatically, turn on auto-update for the `token-saver` marketplace in `/plugin` → **Marketplaces**.
 
@@ -130,6 +137,9 @@ Outlines: TypeScript/JavaScript, Python, GDScript (Godot), C/C++ (incl. Unreal h
 | `TOKEN_SAVER_NO_MEMORY=1` | Turn off the solution memory (no `recall`/`remember` tools, no prompt hook) |
 | `TOKEN_SAVER_MEMORY_DIR` | Where saved solutions live (default `<stats dir>/memory`) |
 | `TOKEN_SAVER_RECALL_HOOK=off` | Keep the memory tools, but do not check prompts automatically |
+| `TOKEN_SAVER_SESSION_HOOK=off` | No usage rule at session start |
+| `TOKEN_SAVER_GUARD=off` / `TOKEN_SAVER_GUARD_BASH=off` | No Read/Bash hook / no Bash part |
+| `TOKEN_SAVER_GUARD_TOKENS` | Size from which Read and `cat` are redirected (default 4000) |
 
 ## Safety
 

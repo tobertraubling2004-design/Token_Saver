@@ -27,16 +27,23 @@ export function digestCommand(): string {
 
 export function instructions(): string {
   return [
-    'Cheap read-only views; prefer them to full reads.',
-    'project_map: orient. file_outline: see a file. read_symbol/read_slice: read only what you need. callers: who calls a function.',
-    'search_compact: grep. data_shape: JSON/YAML/CSV. git_diff: review changes. digest_log: logs and test output.',
-    `Long command output: pipe it, e.g. \`npm test 2>&1 | ${digestCommand()}\`.`,
-    'A repeated file read answers "unchanged" or only the delta; ask again for the full text.',
-    'To edit, Read with offset/limit taken from the line numbers shown.',
+    'Use these tools by default instead of the built-ins whenever you do not need a whole file verbatim; they return the same facts for ~10-30% of the tokens.',
+    'Instead of Read on a code file: file_outline, then read_symbol (one function/class) or read_slice (line range). Unknown project: project_map.',
+    'Instead of Grep/grep with content: search_compact. Who calls a function: callers. Instead of `git diff`: git_diff.',
+    `Logs, test or build output: digest_log, or pipe the command: \`npm test 2>&1 | ${digestCommand()}\`.`,
+    'JSON/YAML/CSV/large Markdown: data_shape before reading.',
+    'A repeated read answers "unchanged" or only the delta; ask again for the full text. To edit, Read with offset/limit around the lines shown.',
     ...(memoryDisabled()
       ? []
-      : ['Solution memory: before writing a non-trivial solution, recall with a few keywords and reuse a fit. After solving something reusable (fix, snippet, command, setup), remember it: short title, tags, the essential solution.']),
+      : ['Solution memory: before writing a non-trivial solution, call recall with a few keywords and reuse a fit. After solving something reusable (fix, snippet, command, setup), call remember: short title, tags, the essential solution.']),
+    'If these tools are deferred, load them all in one ToolSearch call (query "+token-saver", max_results 12).',
   ].join(' ');
+}
+
+/** Short reminder the plugin's SessionStart hook adds to the context (also after /clear and compaction). */
+export function sessionContext(memoryNote?: string): string {
+  const memory = memoryDisabled() ? '' : ` Before a non-trivial solution: recall; after a reusable one: remember${memoryNote ? ` (${memoryNote})` : ''}.`;
+  return `token-saver is active: prefer its MCP tools to whole-file Read, Grep content and raw git diff/test/build output (file_outline, read_symbol, search_compact, git_diff, digest_log, data_shape).${memory}`;
 }
 
 interface Out {
@@ -131,19 +138,19 @@ export function createServer(root: string, stats = new Stats()): McpServer {
 
   tool(
     'project_map',
-    'Folder tree with token cost per entry (gitignore applied). Use first.',
+    'Folder tree with token cost per entry (gitignore applied). Use first in an unknown project, instead of ls/find/Glob.',
     { path: optPath('Dir (default root)'), depth: int(1, 8).default(3), maxPerDir: int(5, 200).default(20) },
     (a: { path?: string; depth: number; maxPerDir: number }) => projectMap(root, a),
   );
 
-  tool('file_outline', 'Functions/classes/types/headings of a file with line numbers.', { path: pathField('File') }, (a: { path: string }) => fileOutline(root, a), {
+  tool('file_outline', 'Functions/classes/types/headings of a file with line numbers. Use before Read on any code file.', { path: pathField('File') }, (a: { path: string }) => fileOutline(root, a), {
     cache: true,
     base: fileBase,
   });
 
   tool(
     'read_symbol',
-    'Body of one function/class by name.',
+    'Body of one function/class by name. Use instead of Read when you need one symbol.',
     { path: pathField('File'), symbol: str(200).describe('Name, case-insensitive, partial ok'), maxLines: int(5, 400).default(120) },
     (a: { path: string; symbol: string; maxLines: number }) => readSymbol(root, a),
     { cache: true, base: fileBase },
@@ -151,7 +158,7 @@ export function createServer(root: string, stats = new Stats()): McpServer {
 
   tool(
     'read_slice',
-    'Lines start-end (1-based, max 400).',
+    'Lines start-end (1-based, max 400). Use instead of a whole-file Read.',
     { path: pathField('File'), startLine: int(1, 1_000_000), endLine: int(1, 1_000_000) },
     (a: { path: string; startLine: number; endLine: number }) => readSlice(root, a),
     { cache: true, base: fileBase },
@@ -166,7 +173,7 @@ export function createServer(root: string, stats = new Stats()): McpServer {
 
   tool(
     'search_compact',
-    'Grep the project; hits grouped per file, lines clipped. Literal, case-insensitive by default.',
+    'Grep the project; hits grouped per file, lines clipped. Literal, case-insensitive by default. Use instead of Grep/grep for matching lines.',
     {
       query: str(500),
       path: optPath('Dir or file'),
@@ -181,7 +188,7 @@ export function createServer(root: string, stats = new Stats()): McpServer {
 
   tool(
     'git_diff',
-    'Compact git diff: changed lines per function, no context. Default: uncommitted changes vs HEAD.',
+    'Compact git diff: changed lines per function, no context. Default: uncommitted changes vs HEAD. Use instead of `git diff`.',
     {
       ref: str(200).optional().describe('e.g. HEAD~3, main...HEAD'),
       path: optPath('Limit to path'),
