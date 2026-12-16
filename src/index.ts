@@ -5,7 +5,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { smartDigest as digest } from './digest.js';
 import { compactDiff } from './diff.js';
 import { Memory, memoryDisabled } from './memory.js';
-import { createServer, VERSION } from './server.js';
+import { createServer, sessionContext, VERSION } from './server.js';
 import { report, Stats } from './stats.js';
 
 const args = process.argv.slice(2);
@@ -64,6 +64,33 @@ if (args[0] === 'memory') {
   } catch (e) {
     console.error(e instanceof Error ? e.message : String(e));
     process.exit(1);
+  }
+  process.exit(0);
+}
+
+// Claude Code SessionStart hook (startup, resume, /clear, compaction): a short usage rule (stdout becomes context).
+if (args[0] === 'session-hook') {
+  try {
+    if ((process.env.TOKEN_SAVER_SESSION_HOOK ?? '').toLowerCase() !== 'off') {
+      let cwd = process.cwd();
+      try {
+        const chunks: Buffer[] = [];
+        for await (const c of process.stdin) chunks.push(c as Buffer);
+        const input = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { cwd?: string };
+        if (typeof input.cwd === 'string') cwd = input.cwd;
+      } catch {
+        /* no or bad input: defaults */
+      }
+      let note: string | undefined;
+      try {
+        note = memoryDisabled() ? undefined : new Memory(cliRoot(cwd)).countNote();
+      } catch {
+        note = undefined;
+      }
+      process.stdout.write(`${sessionContext(note)}\n`);
+    }
+  } catch {
+    /* never block a session */
   }
   process.exit(0);
 }
