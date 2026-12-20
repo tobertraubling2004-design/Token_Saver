@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.5.0
+
+Weekly limit warning: the plugin estimates how fast the weekly usage limit is being used and warns at session start.
+
+- **No setup needed**: reads Claude Code's own session logs (`~/.claude/projects/**/*.jsonl`, token usage per reply, weighted roughly by model price), learns the usual weekly pace and warns when the current week runs well above it (>1.5× the usual pace).
+- **One anchor makes it precise**: tell Claude your percentage once ("weekly limit 31 %"), the new `weekly_limit` tool works out the weekly budget from the usage since the reset and says when the limit will be reached at the current pace.
+- **Refines itself**: later percentages, and "weekly limit reached" errors in the logs, are added as further anchors (newer and higher ones count more).
+- **SessionStart warning**: shown to the user (`systemMessage`) with tips (shorter chats, one project, smaller model), plus one line for Claude to work economically. Nothing is shown when on track.
+- Reset day and time are a setting (default Saturday 19:00, system time zone): `token-saver week --reset "sat 19:00" --tz Europe/Berlin`. German or English messages (system locale, `TOKEN_SAVER_LANG`).
+- Incremental log reading with a cache (`usage-cache.json`), at most 1.5 s per session start; afterwards ~40 ms. `TOKEN_SAVER_NO_WEEKLY=1` turns it off.
+- Fixed context cost: +131 o200k tokens for the tool definition (1,654 total).
+- Limits: sees only Claude Code on this computer (not the app, browser or other computers), and there is no official limit interface, so it is an estimate.
+
 ## 1.4.0
 
 Claude picks the tools more often by itself (an analysis of 73 sessions found them used in only 2).

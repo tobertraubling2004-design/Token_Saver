@@ -6,6 +6,7 @@ import { MAX_BIG_BYTES, resolveInside, ToolError } from './fsutil.js';
 import { lineDelta } from './delta.js';
 import { MAX_CONTENT, Memory, memoryDisabled } from './memory.js';
 import { report, Stats } from './stats.js';
+import { estimate, statusText, update, weeklyDisabled } from './weekly.js';
 import { callers, dataShape, digestLog, fileOutline, gitDiffTool, projectMap, readSlice, readSymbol, searchCompact } from './tools.js';
 
 function readVersion(): string {
@@ -244,6 +245,27 @@ export function createServer(root: string, stats = new Stats()): McpServer {
         }
         if (!a.title || !a.content) throw new ToolError('title and content are required.');
         return memory.remember({ title: a.title, content: a.content, tags: a.tags, scope: a.scope, id: a.id });
+      },
+      { writes: true },
+    );
+  }
+
+  if (!weeklyDisabled()) {
+    tool(
+      'weekly_limit',
+      "Weekly usage limit pace from Claude Code's logs. When the user states their weekly limit %, pass it: it calibrates the estimate.",
+      {
+        percent: z.number().refine((n) => n >= 0 && n <= 100, 'must be 0-100').optional().describe('Weekly limit % used'),
+        at: str(40).optional().describe('When read, if not now: "YYYY-MM-DD HH:MM"'),
+        reset: str(40).optional().describe('e.g. "sat 19:00"'),
+        tz: str(60).optional().describe('IANA zone'),
+      },
+      async (a: { percent?: number; at?: string; reset?: string; tz?: string }) => {
+        try {
+          return a.percent !== undefined || a.at || a.reset || a.tz ? update(a) : statusText(estimate(Date.now(), 4000));
+        } catch (e) {
+          throw new ToolError(e instanceof Error ? e.message : String(e));
+        }
       },
       { writes: true },
     );
