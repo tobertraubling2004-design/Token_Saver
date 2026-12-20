@@ -30,7 +30,7 @@ How it was measured, so you can judge it:
 - Baselines are conservative: Read is capped at 2,000 lines / 25k tokens, Grep at 250 lines, Bash output at 30,000 characters, as in Claude Code. Real full reads are often larger.
 - Tokens are counted with the o200k tokenizer because Claude's tokenizer is not public. Absolute numbers differ, ratios are comparable.
 - The "Edit" row counts the extra partial Read that Claude Code's Edit tool needs. The "Re-read" row assumes the file is still in context; if it is not, Claude asks again and gets the full text.
-- Fixed cost: the 12 tool definitions take about 1,110 tokens per request (o200k), 240 of them for the solution memory. One avoided full read usually pays that back.
+- Fixed cost per request (o200k, `npm run overhead`): about 1,520 tokens: 12 tool definitions ~1,200 (240 of them for the solution memory), server instructions ~260, the plugin's SessionStart rule ~70. One avoided full read usually pays that back.
 
 `savings` (tool) or `token-saver stats` (CLI) shows what it saved for you, per session and all time.
 
@@ -44,7 +44,14 @@ How it was measured, so you can judge it:
 
 On Claude Code older than 2.1.275: `/plugin marketplace add tobertraubling2004-design/Token_Saver`, then `/plugin install token-saver@token-saver`.
 
-The plugin brings the bundled server (no `npm install`), a `Read` hook and a prompt hook for the solution memory. It blocks a full Read once, with a short reason, when the file is large (≈6k tokens or more: use the cheaper tools) or unchanged since Claude read it in this session (it is already in context). Repeating the same Read always goes through. `TOKEN_SAVER_GUARD=off` disables the hook, `TOKEN_SAVER_GUARD_TOKENS=12000` changes the threshold.
+The plugin brings the bundled server (no `npm install`) and hooks that make Claude actually use it:
+
+- **Session start** (also after `/clear` and compaction): one short rule (~70 tokens) to prefer the token-saver tools. `TOKEN_SAVER_SESSION_HOOK=off` turns it off.
+- **Read**: blocks a full Read once, with a short reason, when the file is large (≈4k tokens or more: use the cheaper tools) or unchanged since Claude read it in this session (it is already in context).
+- **Bash**: blocks once `git diff` without `--stat` & co. (use `git_diff`), test/build/lint runs whose output is not piped or redirected (the hint gives the exact `| … digest` command) and `cat` of a large file.
+- **Prompt**: names saved solutions that fit (solution memory).
+
+Repeating the same Read or command always goes through. `TOKEN_SAVER_GUARD=off` disables the Read and Bash hook, `TOKEN_SAVER_GUARD_BASH=off` only the Bash part, `TOKEN_SAVER_GUARD_TOKENS=12000` changes the threshold.
 
 **Update** to a new version: in Claude Code run `/plugin`, open **Installed**, select `token-saver`, choose **Update now**, then `/reload-plugins` (or restart). From a shell: `claude plugin update token-saver@token-saver`. To get updates automatically, turn on auto-update for the `token-saver` marketplace in `/plugin` → **Marketplaces**.
 
@@ -90,6 +97,7 @@ Claude Desktop (`claude_desktop_config.json`):
 | `data_shape` | Reading big JSON/JSONL/YAML/CSV | Keys, types, counts, maps collapsed, one sample per field; CSV columns with types and value sets |
 | `recall` | Working out and writing a solution again | Saved solutions that match a few keywords (one line each); with `id`, one in full |
 | `remember` | – | Saves a finished solution (title, tags, content) for later sessions; same title or `id` updates, `delete` removes |
+| `weekly_limit` | Checking the usage page again and again | Estimated weekly limit use and when it runs out at this pace; takes the % you read on claude.ai once to calibrate |
 | `savings` | – | Tokens saved this session and all time |
 
 `file_outline`, `read_symbol`, `read_slice` and `data_shape` remember what they returned. Asking for the same thing again answers "unchanged" or only the changed lines; asking a third time returns the full text.
@@ -107,6 +115,26 @@ Much of what costs tokens is not reading but solving the same thing again: the s
 - `token-saver memory [query]` lists what is saved, `token-saver memory --show <id>` prints one entry.
 
 Keyword search, no embeddings: titles and tags decide what is found, so Claude is asked to tag in your language too.
+
+### Weekly limit warning
+
+Claude's weekly usage limit has no official interface. The plugin estimates it from Claude Code's own session logs (`~/.claude/projects/**/*.jsonl`, the token usage of every reply, weighted roughly by model price: Opus > Sonnet > Haiku, cache reads cheap) and warns at session start when you are using it up too fast.
+
+1. **Without any input**: after a week or two of logs it knows your usual weekly pace and warns when the current week runs far above it.
+2. **With one anchor**: tell Claude once what claude.ai shows (Settings → Usage), e.g. "weekly limit 31 %". From the usage since the last reset it works out your weekly budget and says when the limit is reached at the current pace ("at this pace reached around Wed 23.12. 05:30").
+3. **Refines itself**: every later percentage you mention, and every "weekly limit reached" message in the logs, is another anchor. No regular upkeep needed.
+
+The warning appears when a session starts, with tips: keep chats short (`/clear`), work on one project at a time, use a smaller model for simple tasks. Claude gets one line asking it to work economically. On track, nothing is shown.
+
+```bash
+token-saver week                                   # status
+token-saver week --percent 31 --at "2026-12-20 21:30"   # anchor (time in the reset's time zone)
+token-saver week --reset "sat 19:00" --tz Europe/Berlin # when your week resets (default Saturday 19:00, system time zone)
+```
+
+Settings and anchors live in `~/.local/state/token-saver/weekly.json`, the log cache in `usage-cache.json` next to it.
+
+**Limits, honestly:** it only sees Claude Code on this computer. Chats in the Claude app or browser, and other computers, use the same limit but are not in these logs; anchors absorb that only as long as your mix stays similar, so mention a fresh percentage now and then if you use those a lot. How Anthropic weighs models and cached tokens is not published, so the numbers are estimates.
 
 Command output can be condensed before it reaches the context; the server tells Claude the exact command:
 
@@ -130,6 +158,11 @@ Outlines: TypeScript/JavaScript, Python, GDScript (Godot), C/C++ (incl. Unreal h
 | `TOKEN_SAVER_NO_MEMORY=1` | Turn off the solution memory (no `recall`/`remember` tools, no prompt hook) |
 | `TOKEN_SAVER_MEMORY_DIR` | Where saved solutions live (default `<stats dir>/memory`) |
 | `TOKEN_SAVER_RECALL_HOOK=off` | Keep the memory tools, but do not check prompts automatically |
+| `TOKEN_SAVER_SESSION_HOOK=off` | No usage rule at session start |
+| `TOKEN_SAVER_GUARD=off` / `TOKEN_SAVER_GUARD_BASH=off` | No Read/Bash hook / no Bash part |
+| `TOKEN_SAVER_NO_WEEKLY=1` | No weekly limit tool and warning, no log reading |
+| `TOKEN_SAVER_LANG=de\|en` | Language of the weekly limit messages (default: system locale) |
+| `TOKEN_SAVER_GUARD_TOKENS` | Size from which Read and `cat` are redirected (default 4000) |
 
 ## Safety
 

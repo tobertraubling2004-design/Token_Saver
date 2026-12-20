@@ -18,7 +18,7 @@ export interface StatsFile {
   sessions: number;
   total: Counter;
   byTool: Record<string, Counter>;
-  hook?: { redirected: number; repeated: number; avoided: number; unchanged: number };
+  hook?: { redirected: number; repeated: number; avoided: number; unchanged: number; bash: number };
 }
 
 const READ_CAP_TOKENS = 25_000;
@@ -40,9 +40,9 @@ export function readStatsFile(): StatsFile {
 
 export function readHookStats(): NonNullable<StatsFile['hook']> {
   try {
-    return { redirected: 0, repeated: 0, avoided: 0, unchanged: 0, ...JSON.parse(readFileSync(path.join(statsDir(), 'hook.json'), 'utf8')) };
+    return { redirected: 0, repeated: 0, avoided: 0, unchanged: 0, bash: 0, ...JSON.parse(readFileSync(path.join(statsDir(), 'hook.json'), 'utf8')) };
   } catch {
-    return { redirected: 0, repeated: 0, avoided: 0, unchanged: 0 };
+    return { redirected: 0, repeated: 0, avoided: 0, unchanged: 0, bash: 0 };
   }
 }
 
@@ -110,8 +110,10 @@ export function report(stats: Stats, withSession = true): string {
     const f = readStatsFile();
     lines.push(line(`all time (since ${f.since}, ${f.sessions} sessions)`, f.total));
     const h = readHookStats();
-    if (h.redirected + h.unchanged > 0) {
-      lines.push(`Read hook: ${h.redirected} large reads redirected (${h.repeated} repeated anyway), ${h.unchanged} unchanged re-reads skipped, ~${k(h.avoided)} tok avoided`);
+    if (h.redirected + h.unchanged + h.bash > 0) {
+      lines.push(
+        `hooks: ${h.redirected} large reads redirected (${h.repeated} repeated anyway), ${h.unchanged} unchanged re-reads skipped, ${h.bash} shell commands redirected, ~${k(h.avoided)} tok avoided`,
+      );
     }
   }
   return lines.join('\n');

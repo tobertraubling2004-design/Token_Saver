@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.5.0
+
+Weekly limit warning: the plugin estimates how fast the weekly usage limit is being used and warns at session start.
+
+- **No setup needed**: reads Claude Code's own session logs (`~/.claude/projects/**/*.jsonl`, token usage per reply, weighted roughly by model price), learns the usual weekly pace and warns when the current week runs well above it (>1.5× the usual pace).
+- **One anchor makes it precise**: tell Claude your percentage once ("weekly limit 31 %"), the new `weekly_limit` tool works out the weekly budget from the usage since the reset and says when the limit will be reached at the current pace.
+- **Refines itself**: later percentages, and "weekly limit reached" errors in the logs, are added as further anchors (newer and higher ones count more).
+- **SessionStart warning**: shown to the user (`systemMessage`) with tips (shorter chats, one project, smaller model), plus one line for Claude to work economically. Nothing is shown when on track.
+- Reset day and time are a setting (default Saturday 19:00, system time zone): `token-saver week --reset "sat 19:00" --tz Europe/Berlin`. German or English messages (system locale, `TOKEN_SAVER_LANG`).
+- Incremental log reading with a cache (`usage-cache.json`), at most 1.5 s per session start; afterwards ~40 ms. `TOKEN_SAVER_NO_WEEKLY=1` turns it off.
+- Fixed context cost: +131 o200k tokens for the tool definition (1,654 total).
+- Limits: sees only Claude Code on this computer (not the app, browser or other computers), and there is no official limit interface, so it is an estimate.
+
+## 1.4.0
+
+Claude picks the tools more often by itself (an analysis of 73 sessions found them used in only 2).
+
+- **SessionStart hook** (plugin): one short rule (~70 tokens) at session start, after `/clear` and after compaction, so the habit survives long sessions. Names how many solutions are saved. `TOKEN_SAVER_SESSION_HOOK=off` turns it off.
+- **Bash hook** (plugin): blocks once, with the cheaper alternative, `git diff` without a summary flag (use `git_diff`), test/build/lint runs whose output is not piped or redirected (pipe into `digest`, exact command included) and `cat` of a large file. Repeating the command always goes through. `TOKEN_SAVER_GUARD_BASH=off` turns it off.
+- Read hook threshold lowered from ≈6k to ≈4k tokens.
+- Server instructions and tool descriptions now say which built-in each tool replaces ("instead of Read/Grep/git diff"), and how to load the tools when Claude Code defers them (ToolSearch "+token-saver").
+- Hook file is now `plugin/guard.mjs`; `guard-read.mjs` still works. `npm run overhead` measures the fixed context cost: 1,523 o200k tokens (tool definitions 1,196, instructions 256, SessionStart 71), +198 vs 1.3.
+
 ## 1.3.0
 
 - **Solution memory**: `remember` saves a finished solution (title, tags, content) for later sessions, `recall` finds it again by keywords (one line per hit) and loads one in full by `id`. Reuse instead of solving and writing the same thing again.

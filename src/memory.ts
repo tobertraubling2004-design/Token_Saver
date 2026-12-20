@@ -226,6 +226,14 @@ export class Memory {
     return `solution memory: ${proj} project + ${pool.length - proj} global saved; reused ${reused.reduce((s, p) => s + p.entry.uses, 0)}× (~${fmtTokens(tok)} tok of finished solutions not written again)`;
   }
 
+  /** "N saved" note for the SessionStart hook, or undefined when the memory is empty. */
+  countNote(): string | undefined {
+    const pool = this.all();
+    if (pool.length === 0) return undefined;
+    const proj = pool.filter((p) => p.scope === 'project').length;
+    return `${proj} saved for this project, ${pool.length - proj} global`;
+  }
+
   /** Short hint for the UserPromptSubmit hook, or '' when nothing fits well. */
   hint(prompt: string): string {
     if (prompt.trim().length < 12) return '';
