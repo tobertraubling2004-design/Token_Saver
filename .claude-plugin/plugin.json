@@ -1,6 +1,6 @@
 {
   "name": "token-saver",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Spend fewer tokens: outlines, single-function reads, callers, compact git diffs, test-failure filter, log digests, JSON/YAML/CSV shapes, a read cache, a solution memory to reuse earlier work, and a savings counter. Hooks Read to suggest them.",
   "author": {
     "name": "tobertraubling2004-design",

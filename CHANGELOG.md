@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.1
+
+Weekly limit estimate brought up to date with Opus 5.6, Sonnet 5.6 and the other current models.
+
+- **Prices per model version** instead of one weight per family. Sonnet 5 and later count $2 instead of $3 per million input tokens, Opus 5.5/5.6 $4 instead of $5, Fable $8-10 instead of $5, Haiku 5.5 $0.10 ($0.50 for prompts over 100k) instead of $1. Cache reads count 0.05x on Opus/Sonnet 5.5 and 5.6 and 0.025x on Fable 5.1/5.2 (was 0.1x everywhere), one-hour cache writes 2x (was 1.25x).
+- **Holiday promotion**: usage between 21 December 2026 11:00 PT and 3 January 2027 16:00 PT counts half, as announced for paid plans.
+- Limits that apply to one model only ("weekly Fable limit") are no longer taken for the overall weekly limit.
+- The warning also suggests `/effort low` for simple tasks.
+- After the update the logs are read again once and saved anchors are worked out anew; nothing to enter again.
+
 ## 1.5.0
 
 Weekly limit warning: the plugin estimates how fast the weekly usage limit is being used and warns at session start.

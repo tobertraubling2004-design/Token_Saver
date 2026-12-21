@@ -118,7 +118,7 @@ Keyword search, no embeddings: titles and tags decide what is found, so Claude i
 
 ### Weekly limit warning
 
-Claude's weekly usage limit has no official interface. The plugin estimates it from Claude Code's own session logs (`~/.claude/projects/**/*.jsonl`, the token usage of every reply, weighted roughly by model price: Opus > Sonnet > Haiku, cache reads cheap) and warns at session start when you are using it up too fast.
+Claude Code does not tell plugins how much of the weekly usage limit is used. The plugin estimates it from Claude Code's own session logs (`~/.claude/projects/**/*.jsonl`, the token usage of every reply, weighted by each model's API price, including Opus 5.6 and Sonnet 5.6) and warns at session start when you are using it up too fast.
 
 1. **Without any input**: after a week or two of logs it knows your usual weekly pace and warns when the current week runs far above it.
 2. **With one anchor**: tell Claude once what claude.ai shows (Settings → Usage), e.g. "weekly limit 31 %". From the usage since the last reset it works out your weekly budget and says when the limit is reached at the current pace ("at this pace reached around Wed 23.12. 05:30").
@@ -134,7 +134,7 @@ token-saver week --reset "sat 19:00" --tz Europe/Berlin # when your week resets 
 
 Settings and anchors live in `~/.local/state/token-saver/weekly.json`, the log cache in `usage-cache.json` next to it.
 
-**Limits, honestly:** it only sees Claude Code on this computer. Chats in the Claude app or browser, and other computers, use the same limit but are not in these logs; anchors absorb that only as long as your mix stays similar, so mention a fresh percentage now and then if you use those a lot. How Anthropic weighs models and cached tokens is not published, so the numbers are estimates.
+**Limits, honestly:** it only sees Claude Code on this computer. Chats in the Claude app or browser, and other computers, use the same limit but are not in these logs; anchors absorb that only as long as your mix stays similar, so mention a fresh percentage now and then if you use those a lot. How Anthropic weighs models and cached tokens is not published, so the numbers are estimates. The holiday promotion (21 December 2026 to 3 January 2027, usage counts half) is included, on the assumption that your plan is eligible; the one-time reset that comes with it is not visible to the plugin, so do not give a percentage in the week you use it.
 
 Command output can be condensed before it reaches the context; the server tells Claude the exact command:
 
