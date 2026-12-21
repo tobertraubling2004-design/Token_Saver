@@ -4,7 +4,8 @@ import path from 'node:path';
 import { statsDir } from './stats.js';
 
 /**
- * Weekly limit pace. Claude has no official interface for the weekly usage limit, so this estimates it from
+ * Weekly limit pace. Hooks and MCP servers do not get the weekly usage limit from Claude Code (only a status
+ * line script does, as `rate_limits.seven_day`), so this estimates it from
  * Claude Code's own session logs (~/.claude/projects/**\/*.jsonl, token usage per reply):
  *  1. without any input: this week's usage is compared with the usual pace of earlier weeks;
  *  2. with one anchor ("31 % used" at a time): budget = usage since the reset / 31 %, so the plugin can say
@@ -18,6 +19,8 @@ const SLOT_MS = 15 * 60_000;
 const WEEK_MS = 7 * 86_400_000;
 const KEEP_WEEKS = 6;
 const MAX_ANCHORS = 12;
+/** Raise when `units` or PROMOS change: the logs are read again and anchors are worked out anew. */
+const WEIGHTS = 3;
 
 export interface Reset {
   day: number; // 0 = Sunday … 6 = Saturday
@@ -35,6 +38,8 @@ export interface Anchor {
 
 export interface WeeklyConfig {
   version: 1;
+  /** WEIGHTS the anchors' `units` were computed with. */
+  weights?: number;
   reset: Reset;
   tz?: string;
   anchors: Anchor[];
@@ -46,7 +51,7 @@ interface FileState {
 }
 
 interface UsageCache {
-  version: 2;
+  version: typeof WEIGHTS;
   files: Record<string, FileState>;
   /** Units per 15-minute slot (slot = floor(epoch ms / 15 min)). */
   slots: Record<string, number>;
@@ -85,7 +90,10 @@ export function loadConfig(): WeeklyConfig {
   const c = readJson<Partial<WeeklyConfig>>(configFile());
   const r = c?.reset;
   const reset = r && [r.day, r.hour, r.minute].every((n) => Number.isInteger(n)) ? r : DEFAULT_RESET;
-  return { version: 1, reset, tz: typeof c?.tz === 'string' ? c.tz : undefined, anchors: Array.isArray(c?.anchors) ? c.anchors : [] };
+  let anchors = Array.isArray(c?.anchors) ? c.anchors : [];
+  // Units from older weights do not compare with today's: drop them, budgetFrom() takes them from the logs again.
+  if (c?.weights !== WEIGHTS) anchors = anchors.map(({ units: _old, ...a }) => a);
+  return { version: 1, weights: WEIGHTS, reset, tz: typeof c?.tz === 'string' ? c.tz : undefined, anchors };
 }
 
 export function saveConfig(c: WeeklyConfig): void {
@@ -164,15 +172,56 @@ export function parseAt(s: string, tz: string): number | undefined {
 
 // ───────────────────────── reading the logs ─────────────────────────
 
-/** Price-like weight per token, Sonnet input = 1. The weekly limit weighs models roughly by price. */
-export function units(model: string, u: Record<string, unknown>): number {
-  const n = (k: string): number => (typeof u[k] === 'number' ? (u[k] as number) : 0);
-  const m = model.toLowerCase();
-  const f = /opus-4-(?:0|1|2025)|opus-4$|claude-3-opus|opus-4-1/.test(m) ? 5 : /opus|fable/.test(m) ? 5 / 3 : /haiku/.test(m) ? 1 / 3 : 1;
-  return f * (n('input_tokens') + 5 * n('output_tokens') + 1.25 * n('cache_creation_input_tokens') + 0.1 * n('cache_read_input_tokens'));
+interface Price {
+  /** Base input price in $ per million tokens; output is 5x that on every model. */
+  input: number;
+  /** Cache read price as a fraction of the input price. */
+  read: number;
 }
 
+/** API prices by model family and version (platform.claude.com pricing page, 2026-12-21). Newer versions than listed count like the newest known one. */
+function price(model: string, promptTokens: number): Price {
+  const m = model.toLowerCase();
+  const hit = /(fable|mythos|opus|sonnet|haiku)(?:-(\d+)(?:-(\d{1,2})(?!\d))?)?/.exec(m);
+  const old = /claude-3/.test(m); // claude-3-opus, claude-3-5-sonnet: version before the family name
+  const v = old ? 3 : hit?.[2] ? Number(hit[2]) + Number(hit[3] ?? 0) / 100 : Infinity; // 5.06 = version 5.6
+  switch (hit?.[1]) {
+    case 'fable':
+    case 'mythos':
+      return { input: v >= 5.02 ? 8 : 10, read: v >= 5.01 ? 0.025 : 0.1 };
+    case 'opus':
+      return v >= 5.05 ? { input: 4, read: 0.05 } : { input: v >= 4.05 ? 5 : 15, read: 0.1 };
+    case 'haiku':
+      return { input: v >= 5.05 ? (promptTokens > 100_000 ? 0.5 : 0.1) : 1, read: 0.1 };
+    default:
+      return { input: v >= 5 ? 2 : 3, read: v >= 5.05 ? 0.05 : 0.1 };
+  }
+}
+
+/** Price-like weight of one reply; one input token on the current Sonnet = 1. The weekly limit weighs models roughly by price. */
+export function units(model: string, u: Record<string, unknown>): number {
+  const num = (o: unknown, k: string): number => {
+    const x = (o as Record<string, unknown> | null | undefined)?.[k];
+    return typeof x === 'number' ? x : 0;
+  };
+  const input = num(u, 'input_tokens');
+  const read = num(u, 'cache_read_input_tokens');
+  const write = num(u, 'cache_creation_input_tokens');
+  const write1h = num(u.cache_creation, 'ephemeral_1h_input_tokens'); // part of `write`; costs 2x instead of 1.25x
+  const p = price(model, input + read + write);
+  return (p.input / 2) * (input + 5 * num(u, 'output_tokens') + 1.25 * write + 0.75 * write1h + p.read * read);
+}
+
+/** Times when Anthropic counted usage at a reduced rate toward the limits of paid plans. */
+const PROMOS = [
+  // support.claude.com/en/articles/19096155: 21 Dec 2026 11am PT to 3 Jan 2027 4pm PT, usage counts half.
+  { from: Date.parse('2026-12-21T19:00:00Z'), to: Date.parse('2027-01-04T00:00:00Z'), factor: 0.5 },
+];
+const promoFactor = (t: number): number => PROMOS.find((p) => t >= p.from && t < p.to)?.factor ?? 1;
+
 const LIMIT_RE = /\bweekly\b.{0,40}\blimit|\blimit\b.{0,40}\bweek/i;
+/** "weekly Fable limit": a limit for one model only, says nothing about the overall one. */
+const MODEL_LIMIT_RE = /\b(?:fable|opus|sonnet|haiku)\b(?:\s+\w+)?\s+limit/i;
 
 function logFiles(dir: string, depth: number, out: Array<{ file: string; size: number; mtime: number }>): void {
   let entries;
@@ -205,7 +254,7 @@ export interface ScanResult {
 export function scan(now = Date.now(), budgetMs = 1500): ScanResult {
   const deadline = Date.now() + budgetMs;
   const old = readJson<UsageCache>(cacheFile());
-  const cache: UsageCache = old?.version === 2 ? old : { version: 2, files: {}, slots: {}, seen: {}, limits: [] };
+  const cache: UsageCache = old?.version === WEIGHTS ? old : { version: WEIGHTS, files: {}, slots: {}, seen: {}, limits: [] };
   let seen: Set<string> | undefined; // built only when there are new lines
   const minSlot = Math.floor((now - KEEP_WEEKS * WEEK_MS) / SLOT_MS);
   const files: Array<{ file: string; size: number; mtime: number }> = [];
@@ -287,7 +336,7 @@ function parseLine(line: string, cache: UsageCache, minSlot: number, seen: Set<s
   if (o.isApiErrorMessage) {
     const c = o.message.content;
     const text = Array.isArray(c) ? c.map((x: { text?: string }) => x?.text ?? '').join(' ') : String(c ?? '');
-    if (LIMIT_RE.test(text) && !cache.limits.includes(o.timestamp)) cache.limits.push(o.timestamp);
+    if (LIMIT_RE.test(text) && !MODEL_LIMIT_RE.test(text) && !cache.limits.includes(o.timestamp)) cache.limits.push(o.timestamp);
     return;
   }
   if (!o.message.usage || slot < minSlot) return;
@@ -298,7 +347,7 @@ function parseLine(line: string, cache: UsageCache, minSlot: number, seen: Set<s
     seen.add(id);
     (cache.seen[Math.floor(slot / 96)] ??= []).push(id);
   }
-  const u = units(o.message.model ?? '', o.message.usage);
+  const u = units(o.message.model ?? '', o.message.usage) * promoFactor(t);
   if (u > 0) cache.slots[slot] = Math.round(((cache.slots[slot] ?? 0) + u) * 10) / 10;
 }
 
@@ -471,8 +520,8 @@ export function statusText(e: Estimate, tz = loadConfig().tz ?? systemTz(), de =
 export function sessionWarning(e: Estimate, tz = loadConfig().tz ?? systemTz(), de = lang() === 'de'): { user: string; claude: string } | undefined {
   if (!e.warn) return undefined;
   const tips = de
-    ? 'Tipp: Chats kurz halten (/clear statt endlos weiter), nur an einem Projekt arbeiten, für einfache Aufgaben ein kleineres Modell (/model sonnet oder haiku).'
-    : 'Tip: keep chats short (/clear instead of one endless chat), work on one project at a time, use a smaller model for simple tasks (/model sonnet or haiku).';
+    ? 'Tipp: Chats kurz halten (/clear statt endlos weiter), nur an einem Projekt arbeiten, für einfache Aufgaben ein kleineres Modell (/model sonnet oder haiku) oder weniger Aufwand (/effort low).'
+    : 'Tip: keep chats short (/clear instead of one endless chat), work on one project at a time, use a smaller model (/model sonnet or haiku) or less effort (/effort low) for simple tasks.';
   const head = de ? '⚠ token-saver: Wochenlimit-Tempo zu hoch.' : '⚠ token-saver: weekly limit pace too high.';
   return {
     user: `${head} ${statusText(e, tz, de)} ${tips}`,

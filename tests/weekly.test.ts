@@ -26,7 +26,7 @@ beforeEach(() => {
 let n = 0;
 /** One assistant log line; output tokens only, Sonnet: 5 units per token. */
 const reply = (t: number, out: number, extra: Record<string, unknown> = {}) =>
-  JSON.stringify({ type: 'assistant', timestamp: new Date(t).toISOString(), requestId: `req${++n}`, message: { id: `msg${n}`, model: 'claude-sonnet-4-5', usage: { input_tokens: 0, output_tokens: out } }, ...extra });
+  JSON.stringify({ type: 'assistant', timestamp: new Date(t).toISOString(), requestId: `req${++n}`, message: { id: `msg${n}`, model: 'claude-sonnet-5-6', usage: { input_tokens: 0, output_tokens: out } }, ...extra });
 const log = (file: string, lines: string[]) => appendFileSync(path.join(claude, 'projects', 'proj', file), `${lines.join('\n')}\n`);
 
 describe('time', () => {
@@ -52,10 +52,51 @@ describe('time', () => {
 
 describe('usage from logs', () => {
   it('weighs models and token kinds like prices', () => {
-    expect(units('claude-sonnet-4-5', { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 1000, cache_creation_input_tokens: 40 })).toBe(100 + 50 + 100 + 50);
-    expect(units('claude-opus-4-5', { output_tokens: 3 })).toBeCloseTo(25);
-    expect(units('claude-opus-4-1', { output_tokens: 1 })).toBe(25);
-    expect(units('claude-haiku-4-5', { input_tokens: 3 })).toBeCloseTo(1);
+    const u = { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 1000, cache_creation_input_tokens: 40 };
+    expect(units('claude-sonnet-5-6', u)).toBeCloseTo(100 + 50 + 50 + 50); // cache reads 0.05x
+    expect(units('claude-sonnet-4-5', u)).toBeCloseTo(1.5 * (100 + 50 + 100 + 50)); // cache reads 0.1x
+    // One-hour cache writes cost 2x input instead of 1.25x.
+    expect(units('claude-sonnet-5-6', { cache_creation_input_tokens: 40, cache_creation: { ephemeral_1h_input_tokens: 40, ephemeral_5m_input_tokens: 0 } })).toBeCloseTo(80);
+  });
+
+  it.each([
+    // model, $ per million: input, cache read
+    ['claude-opus-5-6', 4, 0.2],
+    ['claude-opus-5-6[1m]', 4, 0.2],
+    ['claude-opus-5-5', 4, 0.2],
+    ['claude-opus-5', 5, 0.5],
+    ['claude-opus-4-8', 5, 0.5],
+    ['claude-opus-4-5-20251101', 5, 0.5],
+    ['claude-opus-4-1-20250805', 15, 1.5],
+    ['claude-opus-4-20250514', 15, 1.5],
+    ['claude-3-opus-20240229', 15, 1.5],
+    ['claude-sonnet-5-6', 2, 0.1],
+    ['claude-sonnet-5-5', 2, 0.1],
+    ['claude-sonnet-5', 2, 0.2],
+    ['claude-sonnet-4-6', 3, 0.3],
+    ['claude-sonnet-4-20250514', 3, 0.3],
+    ['claude-3-5-sonnet-20241022', 3, 0.3],
+    ['claude-fable-5-2', 8, 0.2],
+    ['claude-fable-5-1', 10, 0.25],
+    ['claude-fable-5', 10, 1],
+    ['claude-haiku-5-5', 0.1, 0.01],
+    ['claude-haiku-4-5-20251001', 1, 0.1],
+    ['claude-opus-6', 4, 0.2], // not known yet: like the newest Opus
+  ])('knows the price of %s', (model, input, read) => {
+    expect(units(model, { input_tokens: 1000 }) * 2).toBeCloseTo(input * 1000);
+    expect(units(model, { cache_read_input_tokens: 1000 }) * 2).toBeCloseTo(read * 1000);
+    expect(units(model, { output_tokens: 1000 }) * 2).toBeCloseTo(input * 5000);
+  });
+
+  it('counts long Haiku 5.5 prompts at the higher price', () => {
+    expect(units('claude-haiku-5-5', { input_tokens: 1000, cache_read_input_tokens: 100_000 })).toBeCloseTo(0.25 * (1000 + 10_000));
+  });
+
+  it('counts usage during the holiday promotion half', () => {
+    const start = Date.parse('2026-12-21T19:00:00Z');
+    const end = Date.parse('2027-01-04T00:00:00Z');
+    log('a.jsonl', [reply(start - 1000, 100), reply(start, 100), reply(end - 1000, 100), reply(end, 100)]);
+    expect(sumAll(scan(end + H).cache)).toBe(500 + 250 + 250 + 500);
   });
 
   it('counts each reply once, reads incrementally and keeps an unfinished line for later', () => {
@@ -153,6 +194,22 @@ describe('pace', () => {
     expect(e.budget!).toBeLessThan(12_000);
     const cfg = JSON.parse(readFileSync(path.join(state, 'weekly.json'), 'utf8'));
     expect(cfg.anchors.map((a: { source: string }) => a.source)).toEqual(['limit', 'user']);
+  });
+
+  it('works out anchors from older weights again', () => {
+    spread('now.jsonl', ws, now - 2 * H, 3_100);
+    writeFileSync(path.join(state, 'weekly.json'), JSON.stringify({ version: 1, reset: SAT, tz: BERLIN, anchors: [{ at: new Date(now - 2 * H).toISOString(), percent: 31, source: 'user', units: 99_999 }] }));
+    writeFileSync(path.join(state, 'usage-cache.json'), JSON.stringify({ version: 2, files: {}, slots: { [Math.floor(ws / 900_000)]: 50_000 }, seen: {}, limits: [] }));
+    expect(estimate(now).budget).toBeCloseTo(10_000, -1);
+    const cfg = JSON.parse(readFileSync(path.join(state, 'weekly.json'), 'utf8'));
+    expect(cfg.anchors[0].units).toBeCloseTo(3_100, -1);
+    expect(estimate(now).budget).toBeCloseTo(10_000, -1);
+  });
+
+  it('ignores limits that apply to one model only', () => {
+    const err = (t: number, text: string) => JSON.stringify({ type: 'assistant', timestamp: new Date(t).toISOString(), isApiErrorMessage: true, message: { content: [{ type: 'text', text }] } });
+    log('now.jsonl', [err(ws + H, "You've hit your weekly Fable limit"), err(ws + 2 * H, "You've hit your weekly limit")]);
+    expect(scan(now).cache.limits).toEqual([new Date(ws + 2 * H).toISOString()]);
   });
 
   it('rejects bad input', () => {
